@@ -1,9 +1,10 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.updateSaasSettings = exports.getSaasSettings = exports.uploadPaymentProof = exports.orderPlan = exports.getVillageInvoice = exports.deleteInvoice = exports.rejectPayment = exports.approvePayment = exports.getAllInvoices = exports.updateSubscription = exports.assignSubscription = exports.getVillageSubscription = exports.getVillageSubscriptions = exports.deletePlan = exports.updatePlan = exports.createPlan = exports.getPlans = void 0;
+exports.updateSaasSettings = exports.getSaasSettings = exports.uploadPaymentProof = exports.orderPlan = exports.getVillageInvoice = exports.deleteInvoice = exports.resendInvoiceNotification = exports.rejectPayment = exports.approvePayment = exports.getAllInvoices = exports.updateSubscription = exports.assignSubscription = exports.getVillageSubscription = exports.getVillageSubscriptions = exports.deletePlan = exports.updatePlan = exports.createPlan = exports.getPlans = void 0;
 const models_1 = require("../models");
 const sequelize_1 = require("sequelize");
 const jakartaTime_1 = require("../utils/jakartaTime");
+const notificationHelper_1 = require("../utils/notificationHelper");
 // ==========================================
 // 1. Subscription Plan CRUD
 // ==========================================
@@ -187,15 +188,32 @@ const approvePayment = async (req, res) => {
             res.status(404).json({ success: false, message: 'Invoice not found' });
             return;
         }
+        if (invoice.getDataValue('status') === 'PAID') {
+            res.status(400).json({ success: false, message: 'Invoice sudah berstatus LUNAS.' });
+            return;
+        }
+        const villageId = invoice.getDataValue('villageId');
         await invoice.update({ status: 'PAID' });
         // Perpanjang langganan desa sesuai durasi paket pada invoice
-        const sub = await models_1.VillageSubscription.findOne({ where: { villageId: invoice.getDataValue('villageId') } });
+        let newEndDate = null;
+        const sub = await models_1.VillageSubscription.findOne({ where: { villageId } });
         if (sub) {
             const monthsToAdd = parseInt(invoice.getDataValue('durationMonths')) || 1;
-            const newEndDate = (0, jakartaTime_1.addJakartaMonths)(new Date(sub.getDataValue('endDate')), monthsToAdd);
+            newEndDate = (0, jakartaTime_1.addJakartaMonths)(new Date(sub.getDataValue('endDate')), monthsToAdd);
             await sub.update({ status: 'ACTIVE', endDate: newEndDate });
         }
-        res.json({ success: true, message: 'Payment approved, subscription extended.' });
+        const village = await models_1.Village.findByPk(villageId);
+        const villageName = village?.getDataValue('name') || villageId;
+        await (0, notificationHelper_1.notifySaasPaymentVerified)({
+            invoiceId: invoice.getDataValue('id'),
+            villageId,
+            villageName,
+            planName: invoice.getDataValue('planName'),
+            durationMonths: invoice.getDataValue('durationMonths'),
+            totalAmount: Number(invoice.getDataValue('totalAmount')) || 0,
+            newEndDate
+        }, 'APPROVED');
+        res.json({ success: true, message: 'Payment approved, subscription extended, notification sent.' });
     }
     catch (error) {
         res.status(500).json({ success: false, message: error.message });
@@ -210,15 +228,81 @@ const rejectPayment = async (req, res) => {
             res.status(404).json({ success: false, message: 'Invoice not found' });
             return;
         }
+        const villageId = invoice.getDataValue('villageId');
         // Kembalikan status ke UNPAID agar bisa upload ulang bukti, dan kosongkan paymentProof
         await invoice.update({ status: 'UNPAID', paymentProof: null });
-        res.json({ success: true, message: 'Payment rejected, status changed back to UNPAID.' });
+        const village = await models_1.Village.findByPk(villageId);
+        const villageName = village?.getDataValue('name') || villageId;
+        await (0, notificationHelper_1.notifySaasPaymentVerified)({
+            invoiceId: invoice.getDataValue('id'),
+            villageId,
+            villageName,
+            planName: invoice.getDataValue('planName'),
+            durationMonths: invoice.getDataValue('durationMonths'),
+            totalAmount: Number(invoice.getDataValue('totalAmount')) || 0
+        }, 'REJECTED');
+        res.json({ success: true, message: 'Payment rejected, status changed back to UNPAID, notification sent.' });
     }
     catch (error) {
         res.status(500).json({ success: false, message: error.message });
     }
 };
 exports.rejectPayment = rejectPayment;
+const resendInvoiceNotification = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const invoice = await models_1.Invoice.findByPk(id);
+        if (!invoice) {
+            res.status(404).json({ success: false, message: 'Tagihan tidak ditemukan.' });
+            return;
+        }
+        const villageId = invoice.getDataValue('villageId');
+        const status = String(invoice.getDataValue('status') || 'UNPAID');
+        const village = await models_1.Village.findByPk(villageId);
+        const villageName = village?.getDataValue('name') || villageId;
+        const sub = await models_1.VillageSubscription.findOne({ where: { villageId } });
+        const currentEndDate = sub ? sub.getDataValue('endDate') : null;
+        const payload = {
+            invoiceId: invoice.getDataValue('id'),
+            villageId,
+            villageName,
+            planName: invoice.getDataValue('planName'),
+            durationMonths: invoice.getDataValue('durationMonths'),
+            totalAmount: Number(invoice.getDataValue('totalAmount')) || 0,
+            status,
+            dueDate: invoice.getDataValue('dueDate'),
+            newEndDate: currentEndDate,
+            isResend: true
+        };
+        let notifResult;
+        let statusLabel = '';
+        if (status === 'PAID') {
+            notifResult = await (0, notificationHelper_1.notifySaasPaymentVerified)(payload, 'APPROVED');
+            statusLabel = 'LUNAS (Disetujui)';
+        }
+        else if (status === 'PENDING_VERIFICATION') {
+            notifResult = await (0, notificationHelper_1.notifySaasPaymentSubmitted)(payload);
+            statusLabel = 'Menunggu Verifikasi';
+        }
+        else {
+            notifResult = await (0, notificationHelper_1.notifySaasInvoiceReminder)(payload);
+            statusLabel = status === 'EXPIRED' ? 'Kedaluwarsa' : 'Pengingat Belum Bayar';
+        }
+        res.json({
+            success: true,
+            message: `Notifikasi (${statusLabel}) berhasil dikirim ulang ke Admin Pusat & ${notifResult.userNotifiedCount} pengurus desa.`,
+            data: {
+                invoiceId: invoice.getDataValue('id'),
+                status,
+                ...notifResult
+            }
+        });
+    }
+    catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+};
+exports.resendInvoiceNotification = resendInvoiceNotification;
 const deleteInvoice = async (req, res) => {
     try {
         const { id } = req.params;
@@ -401,13 +485,27 @@ exports.orderPlan = orderPlan;
 const uploadPaymentProof = async (req, res) => {
     try {
         const { id } = req.params;
-        const { paymentProof } = req.body;
+        const { paymentProof, payerUid: bodyPayerUid, payerName: bodyPayerName } = req.body;
         const invoice = await models_1.Invoice.findByPk(id);
         if (!invoice) {
             res.status(404).json({ success: false, message: 'Invoice not found' });
             return;
         }
+        const villageId = invoice.getDataValue('villageId');
         await invoice.update({ paymentProof, status: 'PENDING_VERIFICATION' });
+        const village = await models_1.Village.findByPk(villageId);
+        const villageName = village?.getDataValue('name') || villageId;
+        const payerUid = req.firebaseUser?.uid || bodyPayerUid || null;
+        await (0, notificationHelper_1.notifySaasPaymentSubmitted)({
+            invoiceId: invoice.getDataValue('id'),
+            villageId,
+            villageName,
+            planName: invoice.getDataValue('planName'),
+            durationMonths: invoice.getDataValue('durationMonths'),
+            totalAmount: Number(invoice.getDataValue('totalAmount')) || 0,
+            payerUid,
+            payerName: bodyPayerName || null
+        });
         res.json({ success: true, data: invoice });
     }
     catch (error) {

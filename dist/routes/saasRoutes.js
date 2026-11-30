@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 const express_1 = require("express");
 const saasController_1 = require("../controllers/saasController");
+const authMiddleware_1 = require("../middlewares/authMiddleware");
 const router = (0, express_1.Router)();
 // ==========================================
 // RUTE SUPERADMIN (Manajemen SaaS)
@@ -22,6 +23,7 @@ router.put('/subscriptions/:villageId', saasController_1.updateSubscription);
 router.get('/invoices', saasController_1.getAllInvoices);
 router.post('/invoices/:id/approve', saasController_1.approvePayment);
 router.post('/invoices/:id/reject', saasController_1.rejectPayment);
+router.post('/invoices/:id/resend-notification', saasController_1.resendInvoiceNotification);
 router.delete('/invoices/:id', saasController_1.deleteInvoice);
 // ==========================================
 // RUTE PUBLIK / PENGGUNA (Untuk Warga / RT)
@@ -31,6 +33,6 @@ router.get('/village-subscription/:villageId', saasController_1.getVillageSubscr
 router.get('/village/:villageId/subscription', saasController_1.getVillageSubscription);
 // Get invoice untuk desa spesifik
 router.get('/village/:villageId/invoices', saasController_1.getVillageInvoice);
-router.post('/village/:villageId/invoices/order', saasController_1.orderPlan);
-router.post('/invoices/:id/upload-proof', saasController_1.uploadPaymentProof);
+router.post('/village/:villageId/invoices/order', authMiddleware_1.optionalVerifyFirebaseToken, saasController_1.orderPlan);
+router.post('/invoices/:id/upload-proof', authMiddleware_1.optionalVerifyFirebaseToken, saasController_1.uploadPaymentProof);
 exports.default = router;

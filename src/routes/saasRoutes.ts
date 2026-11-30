@@ -2,10 +2,11 @@ import { Router } from 'express';
 import {
   getPlans, createPlan, updatePlan, deletePlan,
   getVillageSubscriptions, getVillageSubscription, assignSubscription, updateSubscription,
-  getAllInvoices, approvePayment, rejectPayment, deleteInvoice,
+  getAllInvoices, approvePayment, rejectPayment, deleteInvoice, resendInvoiceNotification,
   getVillageInvoice, orderPlan, uploadPaymentProof,
   getSaasSettings, updateSaasSettings
 } from '../controllers/saasController';
+import { optionalVerifyFirebaseToken } from '../middlewares/authMiddleware';
 
 const router = Router();
 
@@ -32,6 +33,7 @@ router.put('/subscriptions/:villageId', updateSubscription);
 router.get('/invoices', getAllInvoices);
 router.post('/invoices/:id/approve', approvePayment);
 router.post('/invoices/:id/reject', rejectPayment);
+router.post('/invoices/:id/resend-notification', resendInvoiceNotification);
 router.delete('/invoices/:id', deleteInvoice);
 
 // ==========================================
@@ -44,7 +46,7 @@ router.get('/village/:villageId/subscription', getVillageSubscription);
 
 // Get invoice untuk desa spesifik
 router.get('/village/:villageId/invoices', getVillageInvoice);
-router.post('/village/:villageId/invoices/order', orderPlan);
-router.post('/invoices/:id/upload-proof', uploadPaymentProof);
+router.post('/village/:villageId/invoices/order', optionalVerifyFirebaseToken, orderPlan);
+router.post('/invoices/:id/upload-proof', optionalVerifyFirebaseToken, uploadPaymentProof);
 
 export default router;
