@@ -34,17 +34,7 @@ const notifyAdminPusatNewVillage = async (data) => {
             minute: '2-digit'
         });
         // 2. Cari akun Super Admin resmi (Appsbee)
-        let superadmin = await models_1.User.findByPk('SUPER_ADMIN');
-        if (!superadmin) {
-            superadmin = await models_1.User.findOne({ where: { email: 'appsbeem@gmail.com' } });
-        }
-        if (!superadmin) {
-            const superAdminRole = await models_1.Role.findOne({ where: { name: 'SUPER_ADMIN' } });
-            if (superAdminRole && superAdminRole.getDataValue('userId')) {
-                superadmin = await models_1.User.findByPk(superAdminRole.getDataValue('userId'));
-            }
-        }
-        const appsbeeUid = superadmin ? superadmin.getDataValue('uid') : 'SUPER_ADMIN';
+        const { superadmin, appsbeeUid } = await resolveSuperAdminAccount();
         // 3. Cari pendaftar / admin desa baru (registrantUid atau admin desa terkait)
         let targetRegistrantUid = data.registrantUid;
         if (!targetRegistrantUid) {
@@ -62,7 +52,6 @@ const notifyAdminPusatNewVillage = async (data) => {
         // =========================================================================
         // PESAN 1: Super Admin Menerima Pesan dari SYSTEM (Sistem Registrasi)
         // =========================================================================
-        const systemRoomId = `PERSONAL_${[appsbeeUid, 'SYSTEM_BOT'].sort().join('_')}`;
         const adminLines = [
             '🏛️ *PENDAFTARAN DESA BARU*',
             '',
@@ -78,30 +67,16 @@ const notifyAdminPusatNewVillage = async (data) => {
             'Data registrasi telah berhasil disimpan dan siap dikelola.'
         ];
         const adminMessageText = adminLines.join('\n');
-        await models_1.ChatMessage.create({
-            id: `msg_${(0, uuid_1.v4)()}`,
-            villageId: data.villageId,
-            senderUid: 'SYSTEM_BOT',
+        await dispatchToAdminRecipients({
+            superadmin,
+            appsbeeUid,
+            eventVillageId: data.villageId,
             senderName: 'Sistem Registrasi',
-            receiverUid: appsbeeUid,
-            roomId: systemRoomId,
             message: adminMessageText,
-            isRead: false,
-            isDeleted: false,
-            isEdited: false,
-            isForwarded: false
+            pushBody: `Pendaftaran Desa Baru: ${data.villageName} (${data.uniqueCode || '-'})`,
+            excludeUids: targetRegistrantUid ? [targetRegistrantUid] : []
         });
-        // Push notifikasi FCM ke perangkat Super Admin (dari Sistem Registrasi)
-        try {
-            const token = superadmin?.getDataValue('fcmToken');
-            if (token) {
-                await (0, firebaseService_1.sendChatNotification)(token, 'Sistem Registrasi', `Pendaftaran Desa Baru: ${data.villageName} (${data.uniqueCode || '-'})`, 'SYSTEM_BOT', data.villageId, systemRoomId);
-            }
-        }
-        catch (fcmErr) {
-            console.warn('Gagal mengirim FCM notifikasi desa baru ke superadmin:', fcmErr);
-        }
-        console.log(`✅ [Pesan 1/2] Super Admin menerima notifikasi pendaftaran dari Sistem Registrasi [${systemRoomId}].`);
+        console.log(`✅ [Pesan 1/2] Super Admin & penerima notifikasi pusat menerima notifikasi pendaftaran.`);
         // =========================================================================
         // PESAN 2: Admin Desa Baru Menerima Pesan Sambutan dari SUPER ADMIN (Appsbee Support)
         // =========================================================================
@@ -231,6 +206,105 @@ const resolveSuperAdminAccount = async () => {
     const appsbeeUid = superadmin ? superadmin.getDataValue('uid') : 'SUPER_ADMIN';
     return { superadmin, appsbeeUid };
 };
+/**
+ * Mengambil daftar pengguna tambahan yang diaktifkan di Pengaturan -> Akses Super Admin & Notifikasi
+ * (disimpan pada system_settings key 'ADMIN_NOTIFICATION_UIDS' sebagai JSON array UID).
+ */
+const getExtraAdminNotifUsers = async (appsbeeUid) => {
+    try {
+        const setting = await models_1.SystemSetting.findByPk('ADMIN_NOTIFICATION_UIDS');
+        const rawVal = setting?.getDataValue('value');
+        if (!rawVal)
+            return [];
+        let uids = [];
+        try {
+            const parsed = JSON.parse(rawVal);
+            if (Array.isArray(parsed)) {
+                uids = parsed.map(x => String(x).trim()).filter(Boolean);
+            }
+        }
+        catch {
+            uids = String(rawVal).split(',').map(x => x.trim()).filter(Boolean);
+        }
+        const filtered = Array.from(new Set(uids)).filter(u => u && u !== appsbeeUid && u !== 'SYSTEM_BOT');
+        if (filtered.length === 0)
+            return [];
+        return await models_1.User.findAll({ where: { uid: filtered } });
+    }
+    catch (e) {
+        console.warn('Gagal membaca ADMIN_NOTIFICATION_UIDS:', e);
+        return [];
+    }
+};
+/**
+ * Mengirim notifikasi admin pusat ke:
+ * 1. Super Admin utama (appsbeeUid) via chat SYSTEM_BOT + FCM.
+ * 2. Seluruh user penerima notifikasi pusat tambahan (termasuk akun warga) via chat Appsbee Support + FCM,
+ *    agar langsung tampil di halaman Chat aplikasi warga tanpa perlu pindah akun.
+ */
+const dispatchToAdminRecipients = async (params) => {
+    const { superadmin, appsbeeUid, eventVillageId, senderName, message, pushBody, excludeUids = [] } = params;
+    const excludeSet = new Set(excludeUids.filter(Boolean));
+    let totalSent = 0;
+    // 1. Kirim ke Super Admin utama via SYSTEM_BOT
+    const systemRoomId = `PERSONAL_${[appsbeeUid, 'SYSTEM_BOT'].sort().join('_')}`;
+    await models_1.ChatMessage.create({
+        id: `msg_${(0, uuid_1.v4)()}`,
+        villageId: eventVillageId,
+        senderUid: 'SYSTEM_BOT',
+        senderName,
+        receiverUid: appsbeeUid,
+        roomId: systemRoomId,
+        message,
+        isRead: false,
+        isDeleted: false,
+        isEdited: false,
+        isForwarded: false
+    });
+    totalSent++;
+    try {
+        const adminToken = superadmin?.getDataValue('fcmToken');
+        if (adminToken) {
+            await (0, firebaseService_1.sendChatNotification)(adminToken, senderName, pushBody, 'SYSTEM_BOT', eventVillageId, systemRoomId);
+        }
+    }
+    catch (fcmErr) {
+        console.warn('Gagal mengirim FCM ke Super Admin utama:', fcmErr);
+    }
+    // 2. Kirim ke seluruh penerima notifikasi pusat tambahan (termasuk akun warga)
+    const extraUsers = await getExtraAdminNotifUsers(appsbeeUid);
+    for (const extraUser of extraUsers) {
+        const extraUid = extraUser.getDataValue('uid');
+        if (!extraUid || excludeSet.has(extraUid))
+            continue;
+        const extraRoomId = `PERSONAL_${[appsbeeUid, extraUid].sort().join('_')}`;
+        const targetVillageId = extraUser.getDataValue('villageId') || eventVillageId;
+        try {
+            await models_1.ChatMessage.create({
+                id: `msg_${(0, uuid_1.v4)()}`,
+                villageId: targetVillageId,
+                senderUid: appsbeeUid,
+                senderName: 'Appsbee Support',
+                receiverUid: extraUid,
+                roomId: extraRoomId,
+                message,
+                isRead: false,
+                isDeleted: false,
+                isEdited: false,
+                isForwarded: false
+            });
+            totalSent++;
+            const extraToken = extraUser.getDataValue('fcmToken');
+            if (extraToken) {
+                await (0, firebaseService_1.sendChatNotification)(extraToken, `${senderName} (Pusat)`, pushBody, appsbeeUid, targetVillageId, extraRoomId);
+            }
+        }
+        catch (extraErr) {
+            console.warn(`Gagal mengirim notifikasi pusat ke user tambahan ${extraUid}:`, extraErr);
+        }
+    }
+    return totalSent;
+};
 const resolveVillagePaymentRecipients = async (villageId, invoiceId, appsbeeUid, extraUid) => {
     const targetUids = new Set();
     if (extraUid && extraUid !== appsbeeUid && extraUid !== 'SYSTEM_BOT') {
@@ -313,8 +387,7 @@ const notifySaasPaymentSubmitted = async (data) => {
         const totalFormatted = formatRupiahId(data.totalAmount);
         const timeFormatted = formatDateTimeWib();
         const resendPrefix = data.isResend ? ' _(Kirim Ulang)_' : '';
-        // 1. Kirim ke Super Admin
-        const systemRoomId = `PERSONAL_${[appsbeeUid, 'SYSTEM_BOT'].sort().join('_')}`;
+        // 1. Kirim ke Super Admin & penerima notifikasi pusat tambahan
         const adminMsg = [
             `💳 *PEMBAYARAN LANGGANAN MASUK*${resendPrefix}`,
             '',
@@ -328,29 +401,15 @@ const notifySaasPaymentSubmitted = async (data) => {
             '',
             'Silakan buka menu *SaaS & Kendali APK → Tagihan* untuk memeriksa bukti transfer dan melakukan verifikasi.'
         ].join('\n');
-        await models_1.ChatMessage.create({
-            id: `msg_${(0, uuid_1.v4)()}`,
-            villageId: data.villageId,
-            senderUid: 'SYSTEM_BOT',
+        await dispatchToAdminRecipients({
+            superadmin,
+            appsbeeUid,
+            eventVillageId: data.villageId,
             senderName: 'Sistem Pembayaran',
-            receiverUid: appsbeeUid,
-            roomId: systemRoomId,
             message: adminMsg,
-            isRead: false,
-            isDeleted: false,
-            isEdited: false,
-            isForwarded: false
+            pushBody: `Pembayaran Masuk #${data.invoiceId} - ${data.villageName} (${totalFormatted})`
         });
         result.adminNotified = true;
-        try {
-            const adminToken = superadmin?.getDataValue('fcmToken');
-            if (adminToken) {
-                await (0, firebaseService_1.sendChatNotification)(adminToken, 'Sistem Pembayaran', `Pembayaran Masuk #${data.invoiceId} - ${data.villageName} (${totalFormatted})`, 'SYSTEM_BOT', data.villageId, systemRoomId);
-            }
-        }
-        catch (fcmErr) {
-            console.warn('Gagal mengirim FCM pembayaran masuk ke Super Admin:', fcmErr);
-        }
         // 2. Kirim ke User / Admin Desa
         const recipients = await resolveVillagePaymentRecipients(data.villageId, data.invoiceId, appsbeeUid, data.payerUid);
         for (const user of recipients) {
@@ -504,8 +563,7 @@ const notifySaasPaymentVerified = async (data, action) => {
         catch (syncErr) {
             console.warn('Gagal mengirim FCM Sync REFRESH_SUBSCRIPTION:', syncErr);
         }
-        // 2. Kirim konfirmasi ke Super Admin
-        const systemRoomId = `PERSONAL_${[appsbeeUid, 'SYSTEM_BOT'].sort().join('_')}`;
+        // 2. Kirim konfirmasi ke Super Admin & penerima notifikasi pusat tambahan
         const adminMsg = isApproved
             ? [
                 `✅ *VERIFIKASI PEMBAYARAN BERHASIL (LUNAS)*${resendPrefix}`,
@@ -529,31 +587,18 @@ const notifySaasPaymentVerified = async (data, action) => {
                 `• *Notifikasi User*: Terkirim ke ${result.userNotifiedCount} pengurus desa`,
                 `• *Waktu*: ${timeFormatted}`
             ].join('\n');
-        await models_1.ChatMessage.create({
-            id: `msg_${(0, uuid_1.v4)()}`,
-            villageId: data.villageId,
-            senderUid: 'SYSTEM_BOT',
+        await dispatchToAdminRecipients({
+            superadmin,
+            appsbeeUid,
+            eventVillageId: data.villageId,
             senderName: 'Sistem Pembayaran',
-            receiverUid: appsbeeUid,
-            roomId: systemRoomId,
             message: adminMsg,
-            isRead: false,
-            isDeleted: false,
-            isEdited: false,
-            isForwarded: false
+            pushBody: isApproved
+                ? `Tagihan #${data.invoiceId} (${data.villageName}) telah disetujui LUNAS.`
+                : `Tagihan #${data.invoiceId} (${data.villageName}) ditolak.`,
+            excludeUids: recipients.map(u => u.getDataValue('uid'))
         });
         result.adminNotified = true;
-        try {
-            const adminToken = superadmin?.getDataValue('fcmToken');
-            if (adminToken) {
-                await (0, firebaseService_1.sendChatNotification)(adminToken, 'Sistem Pembayaran', isApproved
-                    ? `Tagihan #${data.invoiceId} (${data.villageName}) telah disetujui LUNAS.`
-                    : `Tagihan #${data.invoiceId} (${data.villageName}) ditolak.`, 'SYSTEM_BOT', data.villageId, systemRoomId);
-            }
-        }
-        catch (fcmErr) {
-            console.warn('Gagal mengirim FCM verifikasi ke Super Admin:', fcmErr);
-        }
         console.log(`✅ [SaaS Notif] Verifikasi (${action}) #${data.invoiceId} dikirim ke Admin & ${result.userNotifiedCount} pengurus desa.`);
     }
     catch (error) {
@@ -627,8 +672,7 @@ const notifySaasInvoiceReminder = async (data) => {
                 console.warn(`Gagal mengirim FCM pengingat ke ${targetUid}:`, fcmErr);
             }
         }
-        // Catat juga ke chat sistem Super Admin
-        const systemRoomId = `PERSONAL_${[appsbeeUid, 'SYSTEM_BOT'].sort().join('_')}`;
+        // Catat juga ke chat sistem Super Admin & penerima notifikasi pusat tambahan
         const adminMsg = [
             `🔔 *PENGINGAT TAGIHAN DIKIRIM ULANG*`,
             '',
@@ -640,27 +684,16 @@ const notifySaasInvoiceReminder = async (data) => {
             `• *Terkirim ke*: ${result.userNotifiedCount} pengurus desa`,
             `• *Waktu*: ${timeFormatted}`
         ].join('\n');
-        await models_1.ChatMessage.create({
-            id: `msg_${(0, uuid_1.v4)()}`,
-            villageId: data.villageId,
-            senderUid: 'SYSTEM_BOT',
+        await dispatchToAdminRecipients({
+            superadmin,
+            appsbeeUid,
+            eventVillageId: data.villageId,
             senderName: 'Sistem Pembayaran',
-            receiverUid: appsbeeUid,
-            roomId: systemRoomId,
             message: adminMsg,
-            isRead: false,
-            isDeleted: false,
-            isEdited: false,
-            isForwarded: false
+            pushBody: `Pengingat tagihan #${data.invoiceId} (${data.villageName}) dikirim ke ${result.userNotifiedCount} pengurus.`,
+            excludeUids: recipients.map(u => u.getDataValue('uid'))
         });
         result.adminNotified = true;
-        try {
-            const adminToken = superadmin?.getDataValue('fcmToken');
-            if (adminToken) {
-                await (0, firebaseService_1.sendChatNotification)(adminToken, 'Sistem Pembayaran', `Pengingat tagihan #${data.invoiceId} (${data.villageName}) dikirim ke ${result.userNotifiedCount} pengurus.`, 'SYSTEM_BOT', data.villageId, systemRoomId);
-            }
-        }
-        catch (fcmErr) { }
     }
     catch (error) {
         console.error('❌ [SaaS Notif] Gagal mengirim pengingat tagihan:', error);
