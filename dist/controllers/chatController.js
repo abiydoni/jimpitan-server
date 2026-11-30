@@ -130,6 +130,7 @@ const getChatContacts = async (req, res) => {
             models_1.User.update({ isOnline: false }, { where: { uid: staleOnlineUids } }).catch(() => { });
         }
         let groups = [];
+        const excludeCitizenGroups = req.query.excludeCitizenGroups === '1' || req.query.excludeCitizenGroups === 'true';
         if (villageId === 'ALL') {
             // Grup untuk koordinasi antar admin desa (cocok dengan Flutter: GROUP_ADMINS)
             groups.push({
@@ -138,21 +139,23 @@ const getChatContacts = async (req, res) => {
                 isGroup: true,
                 isOnline: false,
             });
-            // Super admin harus bisa melihat semua grup desa
-            const allVillages = await models_1.Village.findAll({
-                attributes: ['id', 'name'],
-                order: [['name', 'ASC']],
-            });
-            allVillages.forEach((v) => {
-                groups.push({
-                    uid: `GROUP_${v.id}`,
-                    name: `Grup Warga - ${v.name}`,
-                    isGroup: true,
-                    isOnline: false,
+            if (!excludeCitizenGroups) {
+                // Super admin bisa melihat semua grup desa jika tidak disembunyikan
+                const allVillages = await models_1.Village.findAll({
+                    attributes: ['id', 'name'],
+                    order: [['name', 'ASC']],
                 });
-            });
+                allVillages.forEach((v) => {
+                    groups.push({
+                        uid: `GROUP_${v.id}`,
+                        name: `Grup Warga - ${v.name}`,
+                        isGroup: true,
+                        isOnline: false,
+                    });
+                });
+            }
         }
-        else {
+        else if (!excludeCitizenGroups) {
             // Jika di desa tertentu, tampilkan grup RT desa tersebut
             const village = await models_1.Village.findByPk(villageId, { attributes: ['id', 'name'] });
             if (village) {
@@ -175,8 +178,156 @@ const getChatContacts = async (req, res) => {
                 lastSeen: new Date().toISOString()
             });
         }
-        // Gabungkan Grup di paling atas, disusul users
-        res.json({ success: true, data: [...groups, ...formattedUsers] });
+        // Ambil pesan terakhir & jumlah belum dibaca per kontak/grup agar chat terbaru tampil di atas
+        const currentUid = typeof req.query.uid === 'string' && req.query.uid.trim()
+            ? req.query.uid.trim()
+            : (req.firebaseUser?.uid || '');
+        const lastMsgMap = {};
+        const unreadMap = {};
+        if (currentUid) {
+            try {
+                // 1. Pesan terakhir & unread untuk chat personal
+                const personalSummary = await models_1.sequelize.query(`
+          SELECT
+            CASE WHEN senderUid = :uid THEN receiverUid ELSE senderUid END AS partnerUid,
+            MAX(createdAt) AS maxCreatedAt,
+            SUM(CASE WHEN receiverUid = :uid AND isRead = 0 AND senderUid != :uid THEN 1 ELSE 0 END) AS unreadCount
+          FROM chat_messages
+          WHERE (senderUid = :uid OR receiverUid = :uid)
+            AND (roomId IS NULL OR roomId NOT LIKE 'GROUP_%')
+          GROUP BY partnerUid
+          `, {
+                    replacements: { uid: currentUid },
+                    type: sequelize_1.QueryTypes.SELECT,
+                });
+                const latestPersonalRows = await models_1.sequelize.query(`
+          SELECT
+            CASE WHEN m.senderUid = :uid THEN m.receiverUid ELSE m.senderUid END AS partnerUid,
+            m.senderUid,
+            m.senderName,
+            m.message,
+            m.isDeleted,
+            m.createdAt
+          FROM chat_messages m
+          INNER JOIN (
+            SELECT
+              CASE WHEN senderUid = :uid THEN receiverUid ELSE senderUid END AS partnerUid,
+              MAX(createdAt) AS maxCreatedAt
+            FROM chat_messages
+            WHERE (senderUid = :uid OR receiverUid = :uid)
+              AND (roomId IS NULL OR roomId NOT LIKE 'GROUP_%')
+            GROUP BY partnerUid
+          ) latest
+            ON (CASE WHEN m.senderUid = :uid THEN m.receiverUid ELSE m.senderUid END) = latest.partnerUid
+           AND m.createdAt = latest.maxCreatedAt
+          WHERE (m.senderUid = :uid OR m.receiverUid = :uid)
+            AND (m.roomId IS NULL OR m.roomId NOT LIKE 'GROUP_%')
+          `, {
+                    replacements: { uid: currentUid },
+                    type: sequelize_1.QueryTypes.SELECT,
+                });
+                personalSummary.forEach((row) => {
+                    if (row.partnerUid) {
+                        unreadMap[row.partnerUid] = Number(row.unreadCount) || 0;
+                    }
+                });
+                latestPersonalRows.forEach((row) => {
+                    if (row.partnerUid) {
+                        lastMsgMap[row.partnerUid] = {
+                            lastMessage: row.isDeleted ? 'Pesan ini telah dihapus' : (row.message || ''),
+                            lastMessageAt: row.createdAt ? new Date(row.createdAt).toISOString() : '',
+                            lastMessageSenderUid: row.senderUid || '',
+                            lastMessageSenderName: row.senderName || '',
+                        };
+                    }
+                });
+                // 2. Pesan terakhir & unread untuk grup yang ditampilkan
+                const groupRoomIds = groups.map(g => g.uid).filter(Boolean);
+                if (groupRoomIds.length > 0) {
+                    const latestGroupRows = await models_1.sequelize.query(`
+            SELECT m.roomId, m.senderUid, m.senderName, m.message, m.isDeleted, m.createdAt
+            FROM chat_messages m
+            INNER JOIN (
+              SELECT roomId, MAX(createdAt) AS maxCreatedAt
+              FROM chat_messages
+              WHERE roomId IN (:groupRooms)
+              GROUP BY roomId
+            ) latest ON m.roomId = latest.roomId AND m.createdAt = latest.maxCreatedAt
+            WHERE m.roomId IN (:groupRooms)
+            `, {
+                        replacements: { groupRooms: groupRoomIds },
+                        type: sequelize_1.QueryTypes.SELECT,
+                    });
+                    latestGroupRows.forEach((row) => {
+                        if (row.roomId) {
+                            const rawText = row.isDeleted ? 'Pesan ini telah dihapus' : (row.message || '');
+                            const prefix = row.senderName ? `${row.senderName}: ` : '';
+                            lastMsgMap[row.roomId] = {
+                                lastMessage: `${prefix}${rawText}`,
+                                lastMessageAt: row.createdAt ? new Date(row.createdAt).toISOString() : '',
+                                lastMessageSenderUid: row.senderUid || '',
+                                lastMessageSenderName: row.senderName || '',
+                            };
+                        }
+                    });
+                    const readStates = await models_1.GroupReadState.findAll({
+                        where: { userId: currentUid, roomId: groupRoomIds },
+                    });
+                    const readStateMap = {};
+                    readStates.forEach((rs) => {
+                        readStateMap[rs.getDataValue('roomId')] = new Date(rs.getDataValue('lastReadAt'));
+                    });
+                    for (const gRoomId of groupRoomIds) {
+                        const lastReadAt = readStateMap[gRoomId] || new Date(0);
+                        const cnt = await models_1.ChatMessage.count({
+                            where: {
+                                roomId: gRoomId,
+                                senderUid: { [sequelize_1.Op.ne]: currentUid },
+                                createdAt: { [sequelize_1.Op.gt]: lastReadAt },
+                            },
+                        });
+                        unreadMap[gRoomId] = cnt;
+                    }
+                }
+            }
+            catch (metaErr) {
+                console.warn('Gagal memuat ringkasan pesan terakhir kontak:', metaErr);
+            }
+        }
+        const enrichContact = (item) => {
+            const meta = lastMsgMap[item.uid];
+            return {
+                ...item,
+                lastMessage: meta ? meta.lastMessage : null,
+                lastMessageAt: meta ? meta.lastMessageAt : null,
+                lastMessageSenderUid: meta ? meta.lastMessageSenderUid : null,
+                unreadCount: unreadMap[item.uid] || 0,
+            };
+        };
+        const allContacts = [...groups, ...formattedUsers].map(enrichContact);
+        // Urutkan: chat terakhir (lastMessageAt terbaru) paling atas
+        allContacts.sort((a, b) => {
+            const msgTimeA = a.lastMessageAt ? new Date(a.lastMessageAt).getTime() : 0;
+            const msgTimeB = b.lastMessageAt ? new Date(b.lastMessageAt).getTime() : 0;
+            if (msgTimeB !== msgTimeA)
+                return msgTimeB - msgTimeA;
+            const unreadA = Number(a.unreadCount) || 0;
+            const unreadB = Number(b.unreadCount) || 0;
+            if (unreadB !== unreadA)
+                return unreadB - unreadA;
+            const isPriorityA = (a.uid === 'SYSTEM_BOT' || a.uid === 'GROUP_ADMINS') ? 1 : 0;
+            const isPriorityB = (b.uid === 'SYSTEM_BOT' || b.uid === 'GROUP_ADMINS') ? 1 : 0;
+            if (isPriorityB !== isPriorityA)
+                return isPriorityB - isPriorityA;
+            const onlineA = a.isOnline ? 1 : 0;
+            const onlineB = b.isOnline ? 1 : 0;
+            if (onlineB !== onlineA)
+                return onlineB - onlineA;
+            const seenA = a.lastSeen ? new Date(a.lastSeen).getTime() : 0;
+            const seenB = b.lastSeen ? new Date(b.lastSeen).getTime() : 0;
+            return seenB - seenA;
+        });
+        res.json({ success: true, data: allContacts });
     }
     catch (error) {
         res.status(500).json({ success: false, message: error.message });
