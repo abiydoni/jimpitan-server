@@ -1,151 +1,104 @@
 <?php
-// Atur batas waktu eksekusi agar tidak terkena timeout di cron/server
+/**
+ * Cron Multi-Desa: Ucapan Ulang Tahun Warga & Motivasi Harian
+ *
+ * - Mengirim ke Chat Grup Aplikasi (chat_messages + FCM) untuk SEMUA desa yang benar-benar aktif:
+ *   • Jika ada warga aktif berulang tahun hari ini -> kirim ucapan ulang tahun.
+ *   • Jika tidak ada yang berulang tahun -> kirim pesan motivasi harian dengan nama desa masing-masing.
+ * - Mengirim ke WhatsApp Group HANYA untuk desa utama (WA_GROUP_VILLAGE_ID) jika diaktifkan.
+ * - Dilengkapi proteksi isolasi ketat per villageId & anti-duplikasi harian.
+ */
 @ini_set('max_execution_time', '300');
 @set_time_limit(300);
-
-// Ambil konfigurasi (hardcoded karena tabel konfigurasi tidak ada di DB baru)
-$filePesan = 'ambil_data_ultah.php';
-
-// Helper kirim ke chat group & ambil konfigurasi database
-require_once __DIR__ . '/db.php';
-require_once __DIR__ . '/send_to_chat.php';
-require_once __DIR__ . '/get_konfigurasi.php';
-
-// Ambil konfigurasi WhatsApp Group dari tabel system_settings di database appsbeem_jimpitan_admin
-$waConfig      = get_wa_group_settings();
-$targetNumber  = $waConfig['targetNumber'];
-$appsbeeUrl    = $waConfig['appsbeeUrl'];
-$appsbeeApiKey = $waConfig['appsbeeApiKey'];
-$sessionId     = $waConfig['sessionId'];
-$villageId     = $waConfig['villageId'];
-$isWaEnabled   = $waConfig['isEnabled'];
-
-// Ambil pesan dari file jika ada
-$message = '';
-if (!empty($filePesan)) {
-    if (!file_exists($filePesan)) {
-        $filePesan = __DIR__ . '/' . $filePesan;
-    }
-    if (file_exists($filePesan)) {
-        include $filePesan;
-        $message = isset($pesan) ? trim((string)$pesan) : '';
-        
-        // Jika tidak ada warga yang ulang tahun, ubah pesan menjadi motivasi harian
-        if (isset($data) && is_array($data) && count($data) === 0) {
-            $motivasi = [
-                "Selamat pagi warga RT 07! Awali hari ini dengan senyuman dan semangat yang baru. Semoga hari ini membawa berkah untuk kita semua.",
-                "Semangat pagi! Tidak ada keberhasilan tanpa kerja keras. Mari kita jadikan hari ini lebih baik dari hari kemarin.",
-                "Selamat pagi! Tetap bersyukur atas apapun yang kita miliki hari ini. Semoga segala aktivitas hari ini selalu dilancarkan.",
-                "Semangat pagi! Jadikan setiap tantangan hari ini sebagai batu loncatan menuju kesuksesan. Terus melangkah maju, RT 07!",
-                "Awali pagimu dengan rasa syukur dan secangkir semangat. Mari bina kerukunan dan saling peduli antar sesama warga RT 07.",
-                "Hari baru, semangat baru! Jangan lupa untuk selalu menebar kebaikan dan senyuman kepada sesama tetangga.",
-                "Kerukunan dan kebersamaan adalah kunci lingkungan yang tenteram dan harmonis. Selamat beraktivitas untuk seluruh warga!",
-                "Rezeki bukan hanya berupa uang, tetapi juga kesehatan, keluarga yang bahagia, dan tetangga yang baik. Selamat pagi dan selamat beraktivitas!",
-                "Setiap pagi adalah kesempatan baru untuk menjadi pribadi yang lebih baik dan bermanfaat bagi sesama.",
-                "Tetap jaga kesehatan, keselamatan, dan kebersihan lingkungan kita bersama. RT 07 bersih, sehat, dan kompak selalu!",
-                "Mulailah hari dengan pikiran positif dan niat yang tulus. Apapun pekerjaanmu hari ini, kerjakanlah dengan sepenuh hati.",
-                "Kebaikan kecil yang kita lakukan hari ini bisa membawa kebahagiaan besar bagi orang lain. Selamat pagi warga!",
-                "Jangan biarkan kesulitan kemarin meredupkan semangatmu hari ini. Setiap hari baru menyimpan harapan baru.",
-                "Lingkungan yang nyaman berawal dari kepedulian dan kehangatan warganya. Mari terus jaga silaturahmi antar warga RT 07.",
-                "Sukses itu bukan tentang seberapa cepat kita sampai, melainkan bagaimana kita terus melangkah tanpa menyerah. Semangat pagi!",
-                "Syukurilah hembusan nafas di pagi hari ini. Semoga rezeki yang halal, berkah, dan berlimpah mengalir untuk keluarga kita.",
-                "Jadikan hari ini penuh karya dan kebermanfaatan. Semangat menjemput rezeki untuk seluruh warga RT 07!",
-                "Tetangga adalah saudara terdekat kita saat berada di rumah. Jaga selalu toleransi, rasa hormat, dan tolong-menolong.",
-                "Pagi yang cerah adalah berkah Tuhan yang luar biasa. Sambutlah dengan rasa optimis dan doa terbaik.",
-                "Keluarga adalah rumah tempat kita kembali, dan tetangga adalah sahabat saat saling membutuhkan. Selamat beraktivitas bapak & ibu warga!",
-                "Senyum di pagi hari adalah sedekah termudah yang bisa mencerahkan hari orang-orang di sekitar kita. Tebarkan senyuman!",
-                "Waktu yang kita miliki hari ini adalah anugerah tak ternilai. Gunakan untuk hal-hal positif yang membangun kebaikan.",
-                "Bekerja keras, berdoa ikhlas, dan jangan lupa beristirahat yang cukup. Semoga kesehatan selalu menyertai kita semua.",
-                "Semangat gotong royong dan kepedulian sosial adalah identitas kebanggaan warga kita. Terus jaga persaudaraan di RT 07!",
-                "Tidak ada hari yang sia-sia jika kita mengisinya dengan amal baik dan senantiasa berprasangka baik pada takdir-Nya.",
-                "Fokus pada apa yang bisa kita perbaiki dan berikan yang terbaik dalam setiap langkah hidup kita hari ini.",
-                "Tetap semangat, sabar dalam ikhtiar, dan tawakal dalam doa. Semoga hari ini penuh dengan kemudahan dan kabar gembira.",
-                "Selamat pagi! Mari kita wujudkan lingkungan RT 07 yang aman, damai, bersahaja, dan penuh berkah bagi seluruh warga.",
-                "Sebaik-baik manusia adalah yang paling bermanfaat bagi orang lain. Selamat beraktivitas dan menebar manfaat!",
-                "Jaga keharmonisan keluarga, jaga kerukunan tetangga. Bersama kita ciptakan lingkungan yang saling menguatkan.",
-                "Kebahagiaan bukan didapat dari apa yang kita miliki, tetapi dari bagaimana kita mensyukuri dan membaginya. Selamat pagi!"
-            ];
-            $pesanMotivasi = $motivasi[array_rand($motivasi)];
-            
-            // Format pesan motivasi
-            $message = "✨ *MOTIVASI HARI INI* ✨\n";
-            $message .= "━━━━━━━━━━━━━━━━━━━━\n\n";
-            if (function_exists('escapeMarkdown')) {
-                $message .= "_" . escapeMarkdown($pesanMotivasi) . "_\n\n";
-            } else {
-                $message .= "_" . $pesanMotivasi . "_\n\n";
-            }
-            $message .= "━━━━━━━━━━━━━━━━━━━━\n";
-            $message .= "💐 *Salam hangat dari RT 07!*\n\n";
-            $message .= "_- Pesan Otomatis dari System -_";
-            
-            echo "ℹ️  Info: Tidak ada yang ulang tahun, mengirimkan pesan motivasi.\n";
-        }
-    }
-}
-
-// Output hasil
 error_reporting(E_ALL);
 ini_set('display_errors', 1);
+date_default_timezone_set('Asia/Jakarta');
 
-// Debug PDO connection
-if (!isset($pdo)) {
-    echo "⚠️  WARNING: Variable \$pdo tidak ditemukan!\n";
-} else {
-    echo "ℹ️  Info: Variable \$pdo tersedia.\n";
-}
+require_once __DIR__ . '/db.php';
+require_once __DIR__ . '/get_konfigurasi.php';
+require_once __DIR__ . '/village_helper.php';
+require_once __DIR__ . '/send_to_chat.php';
+require_once __DIR__ . '/ambil_data_ultah.php';
 
-if (empty($message)) {
-    $message = 'Info Ultah - ' . date('Y-m-d H:i:s');
-}
+$waConfig           = get_wa_group_settings();
+$primaryWaVillageId = trim((string)($waConfig['villageId'] ?? ''));
+$isWaEnabled        = !empty($waConfig['isEnabled']);
+$senderName         = 'Sistem Jimpitan';
 
-/**
- * =========================================================================
- * 1. KIRIM KE CHAT GROUP WARGA ($villageId) - INPUT KE TABEL chat_messages
- * =========================================================================
- */
-echo "\n--- Mengirim ke Chat Grup Warga (Database & Notifikasi) ---\n";
-if (!empty($message)) {
-    sendToGroupChat($pdo, $message, $sessionId, $villageId);
-}
+echo "=== AUTO SEND ULTAH & MOTIVASI (MULTI-DESA) ===\n";
+echo "Waktu eksekusi : " . date('Y-m-d H:i:s') . " WIB\n";
+echo "Desa WA utama  : {$primaryWaVillageId} (WA " . ($isWaEnabled ? 'AKTIF' : 'NONAKTIF') . ")\n\n";
 
-/**
- * =========================================================================
- * 2. KIRIM VIA WHATSAPP (APPSBEE WA)
- * =========================================================================
- */
-echo "\n--- Mengirim via Appsbee WA ---\n";
-if (!$isWaEnabled) {
-    echo "ℹ️  Pengiriman pesan WhatsApp dilewati (Dinonaktifkan di Pengaturan Sistem).\n";
-} else {
-    $appsbeeData = [
-        'sessionId' => $sessionId,
-        'number'    => $targetNumber,
-        'message'   => $message
-    ];
+$villages = getActiveVillages($pdo, 'ultah');
+echo "Desa aktif terdeteksi: " . count($villages) . " desa\n";
 
-    $chAppsbee = curl_init($appsbeeUrl);
-    curl_setopt($chAppsbee, CURLOPT_POST, true);
-    curl_setopt($chAppsbee, CURLOPT_POSTFIELDS, json_encode($appsbeeData));
-    curl_setopt($chAppsbee, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($chAppsbee, CURLOPT_HTTPHEADER, [
-        'Content-Type: application/json',
-        'x-api-key: ' . $appsbeeApiKey
-    ]);
-    curl_setopt($chAppsbee, CURLOPT_TIMEOUT, 30);
-    curl_setopt($chAppsbee, CURLOPT_CONNECTTIMEOUT, 10);
-    curl_setopt($chAppsbee, CURLOPT_SSL_VERIFYPEER, false);
+$sentCount    = 0;
+$skippedCount = 0;
 
-    $appsbeeResult = curl_exec($chAppsbee);
-    $appsbeeHttpCode = curl_getinfo($chAppsbee, CURLINFO_HTTP_CODE);
-    curl_close($chAppsbee);
+foreach ($villages as $village) {
+    $vId   = $village['id'];
+    $vName = $village['name'];
 
-    if ($appsbeeHttpCode == 200) {
-        echo "✅ Appsbee WA: Berhasil dikirim ke $targetNumber!\n";
-    } else {
-        echo "❌ Appsbee WA: Gagal (HTTP $appsbeeHttpCode)\n";
-        echo "Response: $appsbeeResult\n";
+    echo "\n--------------------------------------------------\n";
+    echo "🏡 Memproses Desa: {$vName} (ID: {$vId})\n";
+
+    // Anti-duplikasi harian khusus untuk room desa ini
+    if (hasReportSentToday($pdo, $vId, ['SELAMAT ULANG TAHUN', 'MOTIVASI HARI INI'])) {
+        echo "⏭️  [{$vId}] Dilewati: Pesan ultah/motivasi hari ini sudah pernah dikirim ke GROUP_{$vId}.\n";
+        $skippedCount++;
+        continue;
     }
-}
-?>
 
+    // Bangun pesan ultah (atau motivasi harian dengan nama desa dinamis) khusus desa $vId
+    $result = buildUcapanUltah($pdo, $vId, $vName, true);
+    if (!empty($result['error']) || empty($result['message'])) {
+        echo "❌ [{$vId}] Gagal membangun pesan ultah/motivasi.\n";
+        $skippedCount++;
+        continue;
+    }
+
+    $jenis   = !empty($result['hasBirthday']) ? "Ucapan Ultah ({$result['count']} warga)" : "Motivasi Harian";
+    $message = $result['message'];
+    echo "ℹ️  [{$vId}] Jenis pesan: {$jenis}\n";
+
+    // 1. Kirim ke Chat Grup Aplikasi desa masing-masing (GROUP_<vId> + FCM)
+    $okChat   = sendToGroupChat($pdo, $message, $senderName, $vId);
+    $chatRes  = getLastChatSendResult();
+    $fcmStats = $chatRes['fcm'] ?? ['total' => 0, 'success' => 0, 'cleaned' => 0];
+    if ($okChat) {
+        $sentCount++;
+    }
+
+    // 2. Kirim ke WhatsApp Group HANYA untuk desa utama Anda sendiri
+    $waStatus = 'tidak_digunakan';
+    if ($isWaEnabled && $primaryWaVillageId !== '' && $vId === $primaryWaVillageId) {
+        echo "--- Mengirim via WhatsApp Group (Khusus Desa Utama: {$vId}) ---\n";
+        $okWa     = sendToWhatsAppGroup($waConfig, $message);
+        $waStatus = $okWa ? 'terkirim' : 'gagal';
+    }
+
+    // 3. Catat ke activity_logs (1 baris ringkas per desa)
+    $waLabel = $waStatus === 'tidak_digunakan' ? '' : ", WA: " . ucfirst($waStatus);
+    logNotificationActivity($pdo, [
+        'villageId'   => $vId,
+        'action'      => 'AUTO_NOTIFY_ULTAH',
+        'targetId'    => 'GROUP_' . $vId,
+        'targetName'  => $vName,
+        'description' => "{$jenis} " . ($okChat ? 'terkirim' : 'gagal') . " ke GROUP_{$vId} (FCM: {$fcmStats['success']}/{$fcmStats['total']} perangkat{$waLabel})",
+        'details'     => [
+            'reportType'    => !empty($result['hasBirthday']) ? 'ultah' : 'motivasi',
+            'hasBirthday'   => !empty($result['hasBirthday']),
+            'birthdayCount' => (int)($result['count'] ?? 0),
+            'roomId'        => 'GROUP_' . $vId,
+            'msgId'         => $chatRes['msgId'] ?? null,
+            'chatOk'        => $okChat,
+            'fcmSuccess'    => $fcmStats['success'],
+            'fcmTotal'      => $fcmStats['total'],
+            'fcmCleaned'    => $fcmStats['cleaned'],
+            'waStatus'      => $waStatus,
+        ],
+    ]);
+}
+
+echo "\n==================================================\n";
+echo "Selesai! Terkirim: {$sentCount} desa | Dilewati: {$skippedCount} desa\n";

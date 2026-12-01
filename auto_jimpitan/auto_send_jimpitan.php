@@ -1,101 +1,118 @@
 <?php
-// Atur batas waktu eksekusi agar tidak terkena timeout di cron/server
+/**
+ * Cron Multi-Desa: Laporan Jimpitan Semalam
+ *
+ * - Mengirim ke Chat Grup Aplikasi (chat_messages + FCM) untuk SEMUA desa yang benar-benar aktif
+ *   dan memiliki aktivitas jimpitan pada tanggal target (smart skip agar tidak spam Rp 0).
+ * - Mengirim ke WhatsApp Group HANYA untuk desa utama (WA_GROUP_VILLAGE_ID) jika diaktifkan.
+ * - Dilengkapi proteksi isolasi ketat per villageId & anti-duplikasi harian.
+ */
 @ini_set('max_execution_time', '300');
 @set_time_limit(300);
-
-// Ambil konfigurasi (hardcoded karena tabel konfigurasi tidak ada di DB baru)
-$filePesan = 'ambil_data_jimpitan.php';
-
-// Helper kirim ke chat group & ambil konfigurasi database
-require_once __DIR__ . '/db.php';
-require_once __DIR__ . '/send_to_chat.php';
-require_once __DIR__ . '/get_konfigurasi.php';
-
-// Ambil konfigurasi WhatsApp Group dari tabel system_settings di database appsbeem_jimpitan_admin
-$waConfig      = get_wa_group_settings();
-$targetNumber  = $waConfig['targetNumber'];
-$appsbeeUrl    = $waConfig['appsbeeUrl'];
-$appsbeeApiKey = $waConfig['appsbeeApiKey'];
-$sessionId     = $waConfig['sessionId'];
-$villageId     = $waConfig['villageId'];
-$isWaEnabled   = $waConfig['isEnabled'];
-
-// Ambil pesan dari file jika ada
-$message = '';
-if (!empty($filePesan)) {
-    if (!file_exists($filePesan)) {
-        $filePesan = __DIR__ . '/' . $filePesan;
-    }
-    if (file_exists($filePesan)) {
-        include $filePesan;
-        $message = isset($pesan) ? trim((string)$pesan) : '';
-    }
-}
-
-// Output hasil
 error_reporting(E_ALL);
 ini_set('display_errors', 1);
+date_default_timezone_set('Asia/Jakarta');
 
-// Debug PDO connection
-if (!isset($pdo)) {
-    echo "⚠️  WARNING: Variable \$pdo tidak ditemukan!\n";
-} else {
-    echo "ℹ️  Info: Variable \$pdo tersedia.\n";
-}
+require_once __DIR__ . '/db.php';
+require_once __DIR__ . '/get_konfigurasi.php';
+require_once __DIR__ . '/village_helper.php';
+require_once __DIR__ . '/send_to_chat.php';
+require_once __DIR__ . '/ambil_data_jimpitan.php';
 
-if (empty($message)) {
-    $message = 'Report Jimpitan - ' . date('Y-m-d H:i:s');
-}
+$waConfig           = get_wa_group_settings();
+$primaryWaVillageId = trim((string)($waConfig['villageId'] ?? ''));
+$isWaEnabled        = !empty($waConfig['isEnabled']);
+$senderName         = 'Sistem Jimpitan';
+$targetDate         = (isset($_GET['date']) && preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)$_GET['date']))
+    ? (string)$_GET['date']
+    : (new DateTime('yesterday'))->format('Y-m-d');
 
-/**
- * =========================================================================
- * 1. KIRIM KE CHAT GROUP WARGA ($villageId) - INPUT KE TABEL chat_messages
- * =========================================================================
- * Dijalankan terlebih dahulu agar riwayat chat dan database pasti tersimpan
- * tanpa terhambat jika koneksi WhatsApp lambat/timeout.
- */
-echo "\n--- Mengirim ke Chat Grup Warga (Database & Notifikasi) ---\n";
-if (!empty($message)) {
-    sendToGroupChat($pdo, $message, $sessionId, $villageId);
-}
+echo "=== AUTO SEND LAPORAN JIMPITAN (MULTI-DESA) ===\n";
+echo "Tanggal laporan : {$targetDate} (dijalankan " . date('Y-m-d H:i:s') . " WIB)\n";
+echo "Desa WA utama   : {$primaryWaVillageId} (WA " . ($isWaEnabled ? 'AKTIF' : 'NONAKTIF') . ")\n\n";
 
-/**
- * =========================================================================
- * 2. KIRIM VIA WHATSAPP (APPSBEE WA)
- * =========================================================================
- */
-echo "\n--- Mengirim via Appsbee WA ---\n";
-if (!$isWaEnabled) {
-    echo "ℹ️  Pengiriman pesan WhatsApp dilewati (Dinonaktifkan di Pengaturan Sistem).\n";
-} else {
-    $appsbeeData = [
-        'sessionId' => $sessionId,
-        'number'    => $targetNumber,
-        'message'   => $message
-    ];
+$villages = getActiveVillages($pdo, 'jimpitan');
+echo "Desa aktif terdeteksi: " . count($villages) . " desa\n";
 
-    $chAppsbee = curl_init($appsbeeUrl);
-    curl_setopt($chAppsbee, CURLOPT_POST, true);
-    curl_setopt($chAppsbee, CURLOPT_POSTFIELDS, json_encode($appsbeeData));
-    curl_setopt($chAppsbee, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($chAppsbee, CURLOPT_HTTPHEADER, [
-        'Content-Type: application/json',
-        'x-api-key: ' . $appsbeeApiKey
-    ]);
-    curl_setopt($chAppsbee, CURLOPT_TIMEOUT, 30);
-    curl_setopt($chAppsbee, CURLOPT_CONNECTTIMEOUT, 10);
-    curl_setopt($chAppsbee, CURLOPT_SSL_VERIFYPEER, false);
+$sentCount    = 0;
+$skippedCount = 0;
 
-    $appsbeeResult = curl_exec($chAppsbee);
-    $appsbeeHttpCode = curl_getinfo($chAppsbee, CURLINFO_HTTP_CODE);
-    curl_close($chAppsbee);
+foreach ($villages as $village) {
+    $vId   = $village['id'];
+    $vName = $village['name'];
 
-    if ($appsbeeHttpCode == 200) {
-        echo "✅ Appsbee WA: Berhasil dikirim ke $targetNumber!\n";
-    } else {
-        echo "❌ Appsbee WA: Gagal (HTTP $appsbeeHttpCode)\n";
-        echo "Response: $appsbeeResult\n";
+    echo "\n--------------------------------------------------\n";
+    echo "🏡 Memproses Desa: {$vName} (ID: {$vId})\n";
+
+    // Anti-duplikasi harian khusus untuk room desa ini
+    if (hasReportSentToday($pdo, $vId, ['LAPORAN JIMPITAN'])) {
+        echo "⏭️  [{$vId}] Dilewati: Laporan jimpitan hari ini sudah pernah dikirim ke GROUP_{$vId}.\n";
+        $skippedCount++;
+        continue;
     }
-}
-?>
 
+    // Bangun laporan terisolasi khusus desa $vId
+    $result = buildLaporanJimpitan($pdo, $vId, $vName, $targetDate);
+    if (!empty($result['error']) || empty($result['message'])) {
+        echo "❌ [{$vId}] Gagal membangun pesan laporan jimpitan.\n";
+        $skippedCount++;
+        continue;
+    }
+
+    // Smart skip: hanya lewati desa yang sama sekali tidak memakai jimpitan (0 scan dalam 7 hari terakhir)
+    // Jika desa rutin jimpitan (atau desa utama), TETAP kirim meski semalam tidak ada scan (misal hujan/berhalangan)
+    $isPrimaryVillage = ($primaryWaVillageId !== '' && $vId === $primaryWaVillageId);
+    if (empty($result['hasRecentJimpitan']) && !$isPrimaryVillage) {
+        echo "⏭️  [{$vId}] Dilewati: Desa belum/tidak menjalankan fitur jimpitan dalam 7 hari terakhir.\n";
+        $skippedCount++;
+        continue;
+    }
+
+    if (empty($result['hasActivity'])) {
+        echo "ℹ️  [{$vId}] Tidak ada scan semalam (tetap mengirim laporan informasi kosong/hujan).\n";
+    }
+
+    $message = $result['message'];
+
+    // 1. Kirim ke Chat Grup Aplikasi desa masing-masing (GROUP_<vId> + FCM)
+    $okChat   = sendToGroupChat($pdo, $message, $senderName, $vId);
+    $chatRes  = getLastChatSendResult();
+    $fcmStats = $chatRes['fcm'] ?? ['total' => 0, 'success' => 0, 'cleaned' => 0];
+    if ($okChat) {
+        $sentCount++;
+    }
+
+    // 2. Kirim ke WhatsApp Group HANYA untuk desa utama Anda sendiri
+    $waStatus = 'tidak_digunakan';
+    if ($isWaEnabled && $isPrimaryVillage) {
+        echo "--- Mengirim via WhatsApp Group (Khusus Desa Utama: {$vId}) ---\n";
+        $okWa     = sendToWhatsAppGroup($waConfig, $message);
+        $waStatus = $okWa ? 'terkirim' : 'gagal';
+    }
+
+    // 3. Catat ke activity_logs (1 baris ringkas per desa)
+    $ketAktivitas = !empty($result['hasActivity']) ? "tgl {$targetDate}" : "tgl {$targetDate}, tanpa scan/hujan";
+    $waLabel      = $waStatus === 'tidak_digunakan' ? '' : ", WA: " . ucfirst($waStatus);
+    logNotificationActivity($pdo, [
+        'villageId'   => $vId,
+        'action'      => 'AUTO_NOTIFY_JIMPITAN',
+        'targetId'    => 'GROUP_' . $vId,
+        'targetName'  => $vName,
+        'description' => "Laporan Jimpitan ({$ketAktivitas}) " . ($okChat ? 'terkirim' : 'gagal') . " ke GROUP_{$vId} (FCM: {$fcmStats['success']}/{$fcmStats['total']} perangkat{$waLabel})",
+        'details'     => [
+            'reportType'  => 'jimpitan',
+            'targetDate'  => $targetDate,
+            'hasActivity' => !empty($result['hasActivity']),
+            'roomId'      => 'GROUP_' . $vId,
+            'msgId'       => $chatRes['msgId'] ?? null,
+            'chatOk'      => $okChat,
+            'fcmSuccess'  => $fcmStats['success'],
+            'fcmTotal'    => $fcmStats['total'],
+            'fcmCleaned'  => $fcmStats['cleaned'],
+            'waStatus'    => $waStatus,
+        ],
+    ]);
+}
+
+echo "\n==================================================\n";
+echo "Selesai! Terkirim: {$sentCount} desa | Dilewati: {$skippedCount} desa\n";

@@ -1,0 +1,287 @@
+<?php
+/**
+ * Helper Multi-Desa untuk Auto Jimpitan
+ *
+ * - Mengambil daftar desa yang benar-benar aktif (tidak suspended/canceled,
+ *   punya warga aktif, dan menunjukkan aktivitas nyata di aplikasi).
+ * - Menyediakan guard anti-duplikasi harian agar cron tidak mengirim ganda.
+ * - Menyediakan helper kirim WhatsApp khusus untuk desa utama saja.
+ */
+date_default_timezone_set('Asia/Jakarta');
+
+if (!function_exists('escapeMarkdown')) {
+    function escapeMarkdown($text) {
+        return trim((string)$text);
+    }
+}
+
+/**
+ * Mengambil daftar desa yang benar-benar aktif.
+ *
+ * Kriteria desa aktif:
+ * 1. Terdaftar di tabel `villages` dengan id valid (bukan kosong / 'ALL').
+ * 2. Langganan terakhir di `village_subscriptions` TIDAK berstatus SUSPENDED / CANCELED
+ *    (status ACTIVE atau GRACE_PERIOD, atau belum punya baris langganan / desa lama).
+ * 3. Memiliki minimal 1 warga aktif (`status = ACTIVE` & `statusHidup` aktif) dan
+ *    menunjukkan aktivitas nyata dalam 7 hari terakhir (`lastSeen` warga aktif
+ *    dalam 7 hari terakhir ATAU riwayat scan `jimpitan_history` dalam 7 hari terakhir).
+ * 4. Tidak mematikan notifikasi tipe laporan tersebut di `villages.config`
+ *    (opsional: `config.autoNotifications.<reportType> === false`).
+ *
+ * @param PDO    $pdo
+ * @param string $reportType  'jimpitan' | 'jaga' | 'ultah' | 'tagihan' | ''
+ * @return array<int, array{id: string, name: string, config: array}>
+ */
+function getActiveVillages(PDO $pdo, string $reportType = ''): array {
+    $sql = "
+        SELECT v.id, v.name, v.config
+        FROM villages v
+        LEFT JOIN (
+            SELECT vs1.villageId, vs1.status
+            FROM village_subscriptions vs1
+            INNER JOIN (
+                SELECT villageId, MAX(id) AS max_id
+                FROM village_subscriptions
+                GROUP BY villageId
+            ) latest ON latest.villageId = vs1.villageId AND latest.max_id = vs1.id
+        ) sub ON sub.villageId = v.id
+        WHERE v.id IS NOT NULL
+          AND TRIM(v.id) != ''
+          AND UPPER(TRIM(v.id)) != 'ALL'
+          AND (
+              sub.status IS NULL
+              OR UPPER(sub.status) IN ('ACTIVE', 'GRACE_PERIOD')
+          )
+          AND EXISTS (
+              SELECT 1
+              FROM users u
+              WHERE u.villageId = v.id
+                AND (u.status IS NULL OR TRIM(u.status) = '' OR UPPER(TRIM(u.status)) = 'ACTIVE')
+                AND (
+                    u.statusHidup IS NULL
+                    OR TRIM(u.statusHidup) = ''
+                    OR LOWER(TRIM(u.statusHidup)) IN ('aktif', 'hidup')
+                )
+          )
+          AND (
+              EXISTS (
+                  SELECT 1
+                  FROM users u2
+                  WHERE u2.villageId = v.id
+                    AND (u2.status IS NULL OR TRIM(u2.status) = '' OR UPPER(TRIM(u2.status)) = 'ACTIVE')
+                    AND (
+                        u2.statusHidup IS NULL
+                        OR TRIM(u2.statusHidup) = ''
+                        OR LOWER(TRIM(u2.statusHidup)) IN ('aktif', 'hidup')
+                    )
+                    AND u2.lastSeen IS NOT NULL
+                    AND u2.lastSeen >= DATE_SUB(NOW(), INTERVAL 7 DAY)
+              )
+              OR EXISTS (
+                  SELECT 1
+                  FROM jimpitan_history jh
+                  WHERE jh.villageId = v.id
+                    AND jh.date >= DATE_SUB(CURDATE(), INTERVAL 7 DAY)
+              )
+          )
+        ORDER BY v.id ASC
+    ";
+
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute();
+    $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+    $activeVillages = [];
+    foreach ($rows as $row) {
+        $vId = trim((string)($row['id'] ?? ''));
+        if ($vId === '' || strtoupper($vId) === 'ALL') {
+            continue;
+        }
+
+        $config = [];
+        if (!empty($row['config'])) {
+            $decoded = is_string($row['config']) ? json_decode($row['config'], true) : $row['config'];
+            if (is_array($decoded)) {
+                $config = $decoded;
+            }
+        }
+
+        // Hormati pengaturan opt-out per desa jika ada di villages.config
+        if ($reportType !== '' && isset($config['autoNotifications']) && is_array($config['autoNotifications'])) {
+            if (array_key_exists($reportType, $config['autoNotifications']) && $config['autoNotifications'][$reportType] === false) {
+                echo "ℹ️  [{$vId}] Dilewati: Notifikasi otomatis '{$reportType}' dinonaktifkan di config desa.\n";
+                continue;
+            }
+        }
+
+        $activeVillages[] = [
+            'id'     => $vId,
+            'name'   => trim((string)($row['name'] ?? $vId)),
+            'config' => $config,
+        ];
+    }
+
+    return $activeVillages;
+}
+
+/**
+ * Mengecek apakah laporan jenis tertentu sudah pernah dikirim oleh SYSTEM
+ * ke grup desa tersebut pada hari ini (mencegah duplikasi jika cron jalan 2x).
+ *
+ * @param PDO         $pdo
+ * @param string      $villageId
+ * @param array       $markers   Daftar substring penanda header pesan (OR)
+ * @param string|null $todayYmd  Default: hari ini (Asia/Jakarta)
+ * @return bool
+ */
+function hasReportSentToday(PDO $pdo, string $villageId, array $markers, ?string $todayYmd = null): bool {
+    if ($villageId === '' || empty($markers)) {
+        return false;
+    }
+
+    $today = $todayYmd ?: date('Y-m-d');
+    $startOfDay = $today . ' 00:00:00';
+    $endOfDay   = $today . ' 23:59:59';
+    $roomId     = 'GROUP_' . $villageId;
+
+    $likeClauses = [];
+    $params = [
+        ':villageId'  => $villageId,
+        ':roomId'     => $roomId,
+        ':startOfDay' => $startOfDay,
+        ':endOfDay'   => $endOfDay,
+    ];
+
+    foreach (array_values($markers) as $idx => $marker) {
+        $paramName = ':m' . $idx;
+        $likeClauses[] = "message LIKE {$paramName}";
+        $params[$paramName] = '%' . $marker . '%';
+    }
+
+    $sql = "
+        SELECT 1
+        FROM chat_messages
+        WHERE senderUid = 'SYSTEM'
+          AND villageId = :villageId
+          AND roomId = :roomId
+          AND isDeleted = 0
+          AND createdAt BETWEEN :startOfDay AND :endOfDay
+          AND (" . implode(' OR ', $likeClauses) . ")
+        LIMIT 1
+    ";
+
+    try {
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($params);
+        return (bool)$stmt->fetchColumn();
+    } catch (Throwable $e) {
+        error_log("Gagal cek duplikasi harian untuk {$villageId}: " . $e->getMessage());
+        return false;
+    }
+}
+
+/**
+ * Mengirim pesan ke WhatsApp Group (khusus desa utama yang dikonfigurasi di system_settings).
+ *
+ * @param array  $waConfig Hasil get_wa_group_settings()
+ * @param string $message
+ * @return bool
+ */
+function sendToWhatsAppGroup(array $waConfig, string $message): bool {
+    if (empty($waConfig['isEnabled'])) {
+        echo "ℹ️  WhatsApp dilewati (Dinonaktifkan di Pengaturan Sistem).\n";
+        return false;
+    }
+
+    $targetNumber  = $waConfig['targetNumber'] ?? '';
+    $appsbeeUrl    = $waConfig['appsbeeUrl'] ?? '';
+    $appsbeeApiKey = $waConfig['appsbeeApiKey'] ?? '';
+    $sessionId     = $waConfig['sessionId'] ?? 'appsbee';
+
+    if ($targetNumber === '' || $appsbeeUrl === '') {
+        echo "⚠️  WhatsApp dilewati (Target/URL belum dikonfigurasi).\n";
+        return false;
+    }
+
+    $appsbeeData = [
+        'sessionId' => $sessionId,
+        'number'    => $targetNumber,
+        'message'   => $message,
+    ];
+
+    $ch = curl_init($appsbeeUrl);
+    curl_setopt($ch, CURLOPT_POST, true);
+    curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($appsbeeData));
+    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_HTTPHEADER, [
+        'Content-Type: application/json',
+        'x-api-key: ' . $appsbeeApiKey,
+    ]);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 30);
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
+    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+
+    $result   = curl_exec($ch);
+    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+
+    if ($httpCode == 200) {
+        echo "✅ Appsbee WA: Berhasil dikirim ke {$targetNumber}!\n";
+        return true;
+    }
+
+    echo "❌ Appsbee WA: Gagal (HTTP {$httpCode}) - Response: {$result}\n";
+    return false;
+}
+
+/**
+ * Mencatat ringkasan aktivitas notifikasi otomatis ke tabel `activity_logs`
+ * (1 baris ringkas per desa per laporan terkirim, aman & tidak pernah mengganggu cron).
+ *
+ * @param PDO   $pdo
+ * @param array $params  Keys: villageId, action, targetId, targetName, description, details
+ * @return void
+ */
+function logNotificationActivity(PDO $pdo, array $params): void {
+    try {
+        $actId = 'act_' . sprintf(
+            '%04x%04x-%04x-%04x-%04x-%04x%04x%04x',
+            mt_rand(0, 0xffff), mt_rand(0, 0xffff),
+            mt_rand(0, 0xffff),
+            mt_rand(0, 0x0fff) | 0x4000,
+            mt_rand(0, 0x3fff) | 0x8000,
+            mt_rand(0, 0xffff), mt_rand(0, 0xffff), mt_rand(0, 0xffff)
+        );
+
+        $now     = date('Y-m-d H:i:s');
+        $details = isset($params['details'])
+            ? json_encode($params['details'], JSON_UNESCAPED_UNICODE)
+            : null;
+
+        $stmt = $pdo->prepare("
+            INSERT INTO activity_logs
+                (id, villageId, userId, userName, userEmail, userRole, action, targetId, targetName, description, details, ip, userAgent, createdAt, updatedAt)
+            VALUES
+                (:id, :villageId, :userId, :userName, NULL, :userRole, :action, :targetId, :targetName, :description, :details, :ip, :userAgent, :createdAt, :updatedAt)
+        ");
+
+        $stmt->execute([
+            ':id'          => $actId,
+            ':villageId'   => $params['villageId'] ?? null,
+            ':userId'      => 'SYSTEM',
+            ':userName'    => 'Sistem Otomatis (Cron)',
+            ':userRole'    => 'SYSTEM',
+            ':action'      => strtoupper((string)($params['action'] ?? 'AUTO_NOTIFY')),
+            ':targetId'    => $params['targetId'] ?? null,
+            ':targetName'  => $params['targetName'] ?? null,
+            ':description' => (string)($params['description'] ?? ''),
+            ':details'     => $details,
+            ':ip'          => '127.0.0.1',
+            ':userAgent'   => 'Cron-AutoJimpitan/PHP',
+            ':createdAt'   => $now,
+            ':updatedAt'   => $now,
+        ]);
+    } catch (Throwable $e) {
+        error_log("Gagal mencatat activity_logs notifikasi: " . $e->getMessage());
+    }
+}

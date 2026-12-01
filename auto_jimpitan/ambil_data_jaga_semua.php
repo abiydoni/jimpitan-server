@@ -69,8 +69,27 @@ try {
         }
     } catch (Throwable $e) {}
 
-    // Ambil data jaga dari DB berdasarkan shift
-    $stmt = $pdo->prepare("SELECT namaLengkap AS name FROM schedules WHERE hari = :hari AND villageId = :villageId ORDER BY namaLengkap ASC");
+    // Ambil data jaga dari DB berdasarkan shift, hanya untuk warga yang masih aktif di tabel users
+    // Mengecualikan warga yang sudah keluar / pindah / tidak aktif / meninggal atau sudah dihapus
+    $stmt = $pdo->prepare("
+        SELECT DISTINCT COALESCE(NULLIF(TRIM(u.name), ''), s.namaLengkap) AS name
+        FROM schedules s
+        INNER JOIN users u
+            ON (
+                (u.nik IS NOT NULL AND TRIM(u.nik) != '' AND TRIM(u.nik) = TRIM(s.nik))
+                OR TRIM(u.uid) = TRIM(s.nik)
+            )
+           AND u.villageId = s.villageId
+        WHERE s.hari = :hari
+          AND s.villageId = :villageId
+          AND (u.status IS NULL OR TRIM(u.status) = '' OR UPPER(TRIM(u.status)) = 'ACTIVE')
+          AND (
+              u.statusHidup IS NULL
+              OR TRIM(u.statusHidup) = ''
+              OR LOWER(TRIM(u.statusHidup)) IN ('aktif', 'hidup')
+          )
+        ORDER BY name ASC
+    ");
     $stmt->execute([
         ':hari'      => $hariInd,
         ':villageId' => $villageId

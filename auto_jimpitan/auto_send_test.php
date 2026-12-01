@@ -1,85 +1,51 @@
 <?php
-// Atur batas waktu eksekusi
+// Skrip uji kirim pesan (khusus desa utama WA)
 @ini_set('max_execution_time', '300');
 @set_time_limit(300);
-
-// Helper koneksi DB, chat group & konfigurasi database
-require_once __DIR__ . '/db.php';
-require_once __DIR__ . '/get_konfigurasi.php';
-require_once __DIR__ . '/send_to_chat.php';
-
-// Ambil konfigurasi WhatsApp Group dari tabel system_settings di database appsbeem_jimpitan_admin
-$waConfig      = get_wa_group_settings();
-$targetNumber  = $waConfig['targetNumber'];
-$appsbeeUrl    = $waConfig['appsbeeUrl'];
-$appsbeeApiKey = $waConfig['appsbeeApiKey'];
-$sessionId     = $waConfig['sessionId'];
-$villageId     = $waConfig['villageId'];
-$isWaEnabled   = $waConfig['isEnabled'];
-
-// File pesan yang ingin ditest (default: ambil_data_ultah.php atau bisa diubah via ?file=...)
-$filePesan = isset($_GET['file']) ? basename($_GET['file']) : 'ambil_data_ultah.php';
-
-// Ambil pesan dari file jika ada
-$message = '';
-if (!empty($filePesan)) {
-    $fullPath = __DIR__ . '/' . $filePesan;
-    if (file_exists($fullPath)) {
-        include $fullPath;
-        if (isset($pesan)) {
-            $message = trim((string)$pesan);
-        } elseif (isset($message)) {
-            $message = trim((string)$message);
-        }
-    }
-}
-
-// Output hasil
 error_reporting(E_ALL);
 ini_set('display_errors', 1);
+date_default_timezone_set('Asia/Jakarta');
 
-// Debug PDO connection
-if (!isset($pdo)) {
-    echo "⚠️  WARNING: Variable \$pdo tidak ditemukan!\n";
-} else {
-    echo "ℹ️  Info: Variable \$pdo tersedia.\n";
+require_once __DIR__ . '/db.php';
+require_once __DIR__ . '/get_konfigurasi.php';
+require_once __DIR__ . '/village_helper.php';
+require_once __DIR__ . '/send_to_chat.php';
+require_once __DIR__ . '/ambil_data_ultah.php';
+require_once __DIR__ . '/ambil_data_jaga.php';
+require_once __DIR__ . '/ambil_data_jimpitan.php';
+require_once __DIR__ . '/ambil_data_tagihan.php';
+
+$waConfig  = get_wa_group_settings();
+$villageId = isset($_GET['villageId']) && trim((string)$_GET['villageId']) !== ''
+    ? trim((string)$_GET['villageId'])
+    : $waConfig['villageId'];
+
+// Pilih jenis test: ?type=ultah | jaga | jimpitan | tagihan (default: ultah)
+$type = isset($_GET['type']) ? strtolower(trim((string)$_GET['type'])) : 'ultah';
+
+switch ($type) {
+    case 'jaga':
+        $res = buildJadwalJaga($pdo, $villageId, null);
+        break;
+    case 'jimpitan':
+        $res = buildLaporanJimpitan($pdo, $villageId, null, null);
+        break;
+    case 'tagihan':
+        $res = buildLaporanTagihan($pdo, $villageId, null, null);
+        break;
+    case 'ultah':
+    default:
+        $res = buildUcapanUltah($pdo, $villageId, null, true);
+        break;
 }
 
-if (empty($message)) {
+$message = trim((string)($res['message'] ?? ''));
+if ($message === '') {
     $message = 'Test pesan - ' . date('Y-m-d H:i:s');
 }
 
-echo "\n--- Mengirim via Appsbee WA ---\n";
-if (!$isWaEnabled) {
-    echo "ℹ️  Pengiriman pesan WhatsApp dilewati (Dinonaktifkan di Pengaturan Sistem).\n";
-} else {
-    $appsbeeData = [
-        'sessionId' => $sessionId,
-        'number'    => $targetNumber,
-        'message'   => $message
-    ];
+echo "=== TEST PESAN ({$type}) UNTUK DESA {$villageId} ===\n\n";
+echo $message . "\n\n";
 
-    $chAppsbee = curl_init($appsbeeUrl);
-    curl_setopt($chAppsbee, CURLOPT_POST, true);
-    curl_setopt($chAppsbee, CURLOPT_POSTFIELDS, json_encode($appsbeeData));
-    curl_setopt($chAppsbee, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($chAppsbee, CURLOPT_HTTPHEADER, [
-        'Content-Type: application/json',
-        'x-api-key: ' . $appsbeeApiKey
-    ]);
-    curl_setopt($chAppsbee, CURLOPT_TIMEOUT, 30);
-    curl_setopt($chAppsbee, CURLOPT_CONNECTTIMEOUT, 10);
-    curl_setopt($chAppsbee, CURLOPT_SSL_VERIFYPEER, false);
-
-    $appsbeeResult = curl_exec($chAppsbee);
-    $appsbeeHttpCode = curl_getinfo($chAppsbee, CURLINFO_HTTP_CODE);
-    curl_close($chAppsbee);
-
-    if ($appsbeeHttpCode == 200) {
-        echo "✅ Appsbee WA: Berhasil dikirim ke $targetNumber!\n";
-    } else {
-        echo "❌ Appsbee WA: Gagal (HTTP $appsbeeHttpCode)\n";
-        echo "Response: $appsbeeResult\n";
-    }
-}
-?>
+echo "--- Mengirim via Appsbee WA ---\n";
+sendToWhatsAppGroup($waConfig, $message);
