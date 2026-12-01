@@ -180,26 +180,74 @@ function hasReportSentToday(PDO $pdo, string $villageId, array $markers, ?string
     }
 }
 
+$GLOBALS['__last_wa_send_result'] = null;
+
+/**
+ * Mengambil detail hasil pengiriman WhatsApp terakhir (untuk diagnostik & activity_logs).
+ *
+ * @return array|null
+ */
+function getLastWaSendResult(): ?array {
+    return $GLOBALS['__last_wa_send_result'] ?? null;
+}
+
+/**
+ * Format label ringkas status WA untuk kolom description di activity_logs.
+ */
+function formatWaLogSuffix(string $waStatus, ?array $waRes = null): string {
+    if ($waStatus === 'tidak_digunakan') {
+        return '';
+    }
+    if ($waStatus === 'gagal' && !empty($waRes['error'])) {
+        $shortErr = mb_substr((string)$waRes['error'], 0, 120);
+        return ", WA: Gagal ({$shortErr})";
+    }
+    return ', WA: ' . ucfirst($waStatus);
+}
+
 /**
  * Mengirim pesan ke WhatsApp Group (khusus desa utama yang dikonfigurasi di system_settings).
+ * Mendukung 1x retry otomatis jika terjadi gangguan koneksi / HTTP 5xx, serta mencatat detail
+ * HTTP code, cURL error, dan response body ke getLastWaSendResult().
  *
  * @param array  $waConfig Hasil get_wa_group_settings()
  * @param string $message
  * @return bool
  */
 function sendToWhatsAppGroup(array $waConfig, string $message): bool {
+    $GLOBALS['__last_wa_send_result'] = null;
+
     if (empty($waConfig['isEnabled'])) {
         echo "ℹ️  WhatsApp dilewati (Dinonaktifkan di Pengaturan Sistem).\n";
+        $GLOBALS['__last_wa_send_result'] = [
+            'ok'        => false,
+            'httpCode'  => 0,
+            'curlError' => '',
+            'response'  => '',
+            'error'     => 'Dinonaktifkan di Pengaturan Sistem',
+            'attempts'  => 0,
+        ];
         return false;
     }
 
-    $targetNumber  = $waConfig['targetNumber'] ?? '';
-    $appsbeeUrl    = $waConfig['appsbeeUrl'] ?? '';
-    $appsbeeApiKey = $waConfig['appsbeeApiKey'] ?? '';
-    $sessionId     = $waConfig['sessionId'] ?? 'appsbee';
+    $targetNumber  = trim((string)($waConfig['targetNumber'] ?? ''));
+    $appsbeeUrl    = trim((string)($waConfig['appsbeeUrl'] ?? ''));
+    $appsbeeApiKey = trim((string)($waConfig['appsbeeApiKey'] ?? ''));
+    $sessionId     = trim((string)($waConfig['sessionId'] ?? 'appsbee'));
 
     if ($targetNumber === '' || $appsbeeUrl === '') {
         echo "⚠️  WhatsApp dilewati (Target/URL belum dikonfigurasi).\n";
+        $GLOBALS['__last_wa_send_result'] = [
+            'ok'        => false,
+            'httpCode'  => 0,
+            'curlError' => '',
+            'response'  => '',
+            'error'     => 'Target/URL WA belum dikonfigurasi',
+            'sessionId' => $sessionId,
+            'target'    => $targetNumber,
+            'url'       => $appsbeeUrl,
+            'attempts'  => 0,
+        ];
         return false;
     }
 
@@ -208,29 +256,92 @@ function sendToWhatsAppGroup(array $waConfig, string $message): bool {
         'number'    => $targetNumber,
         'message'   => $message,
     ];
+    $payloadJson = json_encode($appsbeeData, JSON_UNESCAPED_UNICODE);
 
-    $ch = curl_init($appsbeeUrl);
-    curl_setopt($ch, CURLOPT_POST, true);
-    curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($appsbeeData));
-    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($ch, CURLOPT_HTTPHEADER, [
-        'Content-Type: application/json',
-        'x-api-key: ' . $appsbeeApiKey,
-    ]);
-    curl_setopt($ch, CURLOPT_TIMEOUT, 30);
-    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
-    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+    $maxAttempts = 2;
+    $httpCode    = 0;
+    $curlErr     = '';
+    $result      = '';
+    $attempt     = 0;
 
-    $result   = curl_exec($ch);
-    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    curl_close($ch);
+    for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
+        $ch = curl_init($appsbeeUrl);
+        curl_setopt($ch, CURLOPT_POST, true);
+        curl_setopt($ch, CURLOPT_POSTFIELDS, $payloadJson);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_HTTPHEADER, [
+            'Content-Type: application/json',
+            'x-api-key: ' . $appsbeeApiKey,
+        ]);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 30);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
 
-    if ($httpCode == 200) {
-        echo "✅ Appsbee WA: Berhasil dikirim ke {$targetNumber}!\n";
-        return true;
+        $raw      = curl_exec($ch);
+        $curlErr  = curl_error($ch);
+        $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+
+        $result = is_string($raw) ? trim($raw) : '';
+
+        $decoded   = json_decode($result, true);
+        $apiFailed = is_array($decoded) && (
+            (array_key_exists('success', $decoded) && $decoded['success'] === false) ||
+            (array_key_exists('status', $decoded) && $decoded['status'] === false)
+        );
+
+        if ($httpCode >= 200 && $httpCode < 300 && !$apiFailed) {
+            echo "✅ Appsbee WA: Berhasil dikirim ke {$targetNumber} (HTTP {$httpCode}, percobaan #{$attempt})!\n";
+            $GLOBALS['__last_wa_send_result'] = [
+                'ok'        => true,
+                'httpCode'  => $httpCode,
+                'curlError' => '',
+                'response'  => mb_substr($result, 0, 300),
+                'error'     => null,
+                'sessionId' => $sessionId,
+                'target'    => $targetNumber,
+                'url'       => $appsbeeUrl,
+                'attempts'  => $attempt,
+            ];
+            return true;
+        }
+
+        // Retry 1x hanya untuk error sementara (koneksi/timeout atau HTTP 5xx)
+        if ($attempt < $maxAttempts && ($httpCode === 0 || $httpCode >= 500)) {
+            echo "⚠️  Appsbee WA percobaan #{$attempt} gagal (HTTP {$httpCode}" . ($curlErr ? ", cURL: {$curlErr}" : '') . "), mencoba ulang 2 detik lagi...\n";
+            sleep(2);
+            continue;
+        }
+        break;
     }
 
-    echo "❌ Appsbee WA: Gagal (HTTP {$httpCode}) - Response: {$result}\n";
+    $decodedErr = json_decode($result, true);
+    $apiMsg = '';
+    if (is_array($decodedErr)) {
+        $apiMsg = (string)($decodedErr['error'] ?? $decodedErr['message'] ?? $decodedErr['reason'] ?? '');
+    }
+    if ($httpCode === 0) {
+        $reason = 'Koneksi/Timeout: ' . ($curlErr !== '' ? $curlErr : 'Tidak ada respon dari server WA');
+    } elseif ($apiMsg !== '') {
+        $reason = "HTTP {$httpCode}: {$apiMsg}";
+    } elseif ($result !== '') {
+        $reason = "HTTP {$httpCode}: " . mb_substr(strip_tags($result), 0, 150);
+    } else {
+        $reason = "HTTP {$httpCode}";
+    }
+
+    echo "❌ Appsbee WA: Gagal ({$reason}) - Response: {$result}\n";
+    $GLOBALS['__last_wa_send_result'] = [
+        'ok'        => false,
+        'httpCode'  => $httpCode,
+        'curlError' => $curlErr,
+        'response'  => mb_substr($result, 0, 300),
+        'error'     => $reason,
+        'sessionId' => $sessionId,
+        'target'    => $targetNumber,
+        'url'       => $appsbeeUrl,
+        'attempts'  => $attempt,
+    ];
     return false;
 }
 

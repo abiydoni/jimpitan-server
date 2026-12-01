@@ -75,32 +75,47 @@ foreach ($villages as $village) {
 
     // 2. Kirim ke WhatsApp Group HANYA untuk desa utama Anda sendiri
     $waStatus = 'tidak_digunakan';
+    $waRes    = null;
     if ($isWaEnabled && $primaryWaVillageId !== '' && $vId === $primaryWaVillageId) {
         echo "--- Mengirim via WhatsApp Group (Khusus Desa Utama: {$vId}) ---\n";
         $okWa     = sendToWhatsAppGroup($waConfig, $message);
         $waStatus = $okWa ? 'terkirim' : 'gagal';
+        $waRes    = getLastWaSendResult();
     }
 
     // 3. Catat ke activity_logs (1 baris ringkas per desa)
     $officerCount = (int)($result['count'] ?? 0);
-    $waLabel      = $waStatus === 'tidak_digunakan' ? '' : ", WA: " . ucfirst($waStatus);
+    $waLabel      = formatWaLogSuffix($waStatus, $waRes);
+    $logDetails   = [
+        'reportType'   => 'jaga',
+        'officerCount' => $officerCount,
+        'roomId'       => 'GROUP_' . $vId,
+        'msgId'        => $chatRes['msgId'] ?? null,
+        'chatOk'       => $okChat,
+        'fcmSuccess'   => $fcmStats['success'],
+        'fcmTotal'     => $fcmStats['total'],
+        'fcmCleaned'   => $fcmStats['cleaned'],
+        'waStatus'     => $waStatus,
+    ];
+    if ($waRes !== null) {
+        $logDetails['waHttpCode']  = $waRes['httpCode'] ?? 0;
+        $logDetails['waSessionId'] = $waRes['sessionId'] ?? '';
+        $logDetails['waTarget']    = $waRes['target'] ?? '';
+        $logDetails['waAttempts']  = $waRes['attempts'] ?? 1;
+        if (!empty($waRes['error'])) {
+            $logDetails['waError'] = $waRes['error'];
+        }
+        if (!empty($waRes['response']) && $waStatus === 'gagal') {
+            $logDetails['waResponse'] = $waRes['response'];
+        }
+    }
     logNotificationActivity($pdo, [
         'villageId'   => $vId,
         'action'      => 'AUTO_NOTIFY_JAGA',
         'targetId'    => 'GROUP_' . $vId,
         'targetName'  => $vName,
         'description' => "Jadwal Jaga ({$officerCount} petugas) " . ($okChat ? 'terkirim' : 'gagal') . " ke GROUP_{$vId} (FCM: {$fcmStats['success']}/{$fcmStats['total']} perangkat{$waLabel})",
-        'details'     => [
-            'reportType'   => 'jaga',
-            'officerCount' => $officerCount,
-            'roomId'       => 'GROUP_' . $vId,
-            'msgId'        => $chatRes['msgId'] ?? null,
-            'chatOk'       => $okChat,
-            'fcmSuccess'   => $fcmStats['success'],
-            'fcmTotal'     => $fcmStats['total'],
-            'fcmCleaned'   => $fcmStats['cleaned'],
-            'waStatus'     => $waStatus,
-        ],
+        'details'     => $logDetails,
     ]);
 }
 
