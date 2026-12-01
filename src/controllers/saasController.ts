@@ -1,8 +1,14 @@
 import { Request, Response } from 'express';
 import { AuthRequest } from '../middlewares/authMiddleware';
-import { Village, SubscriptionPlan, VillageSubscription, Invoice, User, SystemSetting } from '../models';
+import {
+  Village, SubscriptionPlan, VillageSubscription, Invoice, User, SystemSetting,
+  Role, Menu, Slide, Schedule, Tariff, Exemption, InventoryItem, InventoryLoan,
+  DuesJournal, JimpitanHistory, ChatMessage, GroupReadState, WaBlastHistory,
+  ActivityLog, sequelize
+} from '../models';
 import { Op } from 'sequelize';
 import { addJakartaDays, addJakartaMonths } from '../utils/jakartaTime';
+import { logActivity } from '../utils/activityLogger';
 import {
   notifySaasPaymentSubmitted,
   notifySaasPaymentVerified,
@@ -183,15 +189,109 @@ export const approvePayment = async (req: Request, res: Response): Promise<void>
     }
 
     const villageId = invoice.getDataValue('villageId');
-    await invoice.update({ status: 'PAID' });
 
-    // Perpanjang langganan desa sesuai durasi paket pada invoice
+    // Cari paket yang sesuai dengan invoice agar planId di village_subscriptions ikut terupdate (bukan tetap Free/Trial)
+    let matchedPlan: any = null;
+    const invPlanId = invoice.getDataValue('planId');
+    if (invPlanId) {
+      matchedPlan = await SubscriptionPlan.findByPk(invPlanId);
+    }
+
+    if (!matchedPlan) {
+      const allPlans = await SubscriptionPlan.findAll();
+      const invPlanName = String(invoice.getDataValue('planName') || '').trim().toLowerCase();
+      const invBaseAmount = parseFloat(String(invoice.getDataValue('baseAmount') || '0')) || 0;
+      const invDuration = parseInt(String(invoice.getDataValue('durationMonths') || '0'), 10) || 0;
+
+      // 1. Cocokkan berdasarkan nama paket persis (case-insensitive)
+      if (invPlanName) {
+        matchedPlan = allPlans.find((p: any) =>
+          String(p.getDataValue('name') || '').trim().toLowerCase() === invPlanName
+        ) || null;
+      }
+
+      // 2. Fallback: cocokkan berdasarkan sebagian nama paket (misal 'Flat (Bulanan)' / 'Paket 1 Bulan')
+      if (!matchedPlan && invPlanName) {
+        matchedPlan = allPlans.find((p: any) => {
+          const pName = String(p.getDataValue('name') || '').trim().toLowerCase();
+          return pName.includes(invPlanName) || invPlanName.includes(pName);
+        }) || null;
+      }
+
+      // 3. Fallback: cocokkan berdasarkan basePrice + durationMonths (kecualikan paket gratis/trial)
+      if (!matchedPlan && invBaseAmount > 0) {
+        matchedPlan = allPlans.find((p: any) => {
+          const pBase = parseFloat(String(p.getDataValue('basePrice') || '0')) || 0;
+          const pDur = parseInt(String(p.getDataValue('durationMonths') || '1'), 10) || 1;
+          const pName = String(p.getDataValue('name') || '').toLowerCase();
+          const isFree = pName.includes('trial') || pName.includes('free') || (pBase === 0 && Number(p.getDataValue('pricePerKk') || 0) === 0);
+          return !isFree && Math.abs(pBase - invBaseAmount) < 1 && (invDuration === 0 || pDur === invDuration);
+        }) || null;
+      }
+
+      // 4. Fallback terakhir: cocokkan basePrice saja (bukan gratis/trial)
+      if (!matchedPlan && invBaseAmount > 0) {
+        matchedPlan = allPlans.find((p: any) => {
+          const pBase = parseFloat(String(p.getDataValue('basePrice') || '0')) || 0;
+          const pName = String(p.getDataValue('name') || '').toLowerCase();
+          const isFree = pName.includes('trial') || pName.includes('free') || (pBase === 0 && Number(p.getDataValue('pricePerKk') || 0) === 0);
+          return !isFree && Math.abs(pBase - invBaseAmount) < 1;
+        }) || null;
+      }
+    }
+
+    const resolvedPlanId = matchedPlan ? matchedPlan.getDataValue('id') : (invPlanId || null);
+
+    // Update status invoice menjadi PAID (dan simpan planId jika sebelumnya kosong)
+    const invoiceUpdate: any = { status: 'PAID' };
+    if (resolvedPlanId && !invPlanId) {
+      invoiceUpdate.planId = resolvedPlanId;
+    }
+    try {
+      await invoice.update(invoiceUpdate);
+    } catch (_) {
+      await invoice.update({ status: 'PAID' });
+    }
+
+    // Hitung durasi perpanjangan secara akurat sesuai durationUnit
+    const rawDuration = parseInt(String(invoice.getDataValue('durationMonths') || matchedPlan?.getDataValue('durationMonths') || 1), 10) || 1;
+    const rawUnit = String(invoice.getDataValue('durationUnit') || matchedPlan?.getDataValue('durationUnit') || 'MONTHLY').toUpperCase();
+
+    const now = new Date();
+    const extendDate = (base: Date): Date => {
+      if (rawUnit.includes('WEEK') || rawUnit.includes('MINGGU')) {
+        return addJakartaDays(base, rawDuration * 7);
+      }
+      if ((rawUnit.includes('YEAR') || rawUnit.includes('TAHUN')) && rawDuration < 12) {
+        return addJakartaMonths(base, rawDuration * 12);
+      }
+      return addJakartaMonths(base, rawDuration);
+    };
+
+    // Perpanjang & update planId langganan desa di village_subscriptions
     let newEndDate: Date | null = null;
     const sub = await VillageSubscription.findOne({ where: { villageId } });
     if (sub) {
-      const monthsToAdd = parseInt(invoice.getDataValue('durationMonths') as any) || 1;
-      newEndDate = addJakartaMonths(new Date(sub.getDataValue('endDate')), monthsToAdd);
-      await sub.update({ status: 'ACTIVE', endDate: newEndDate });
+      const currentEndRaw = sub.getDataValue('endDate');
+      const currentEnd = currentEndRaw ? new Date(currentEndRaw) : now;
+      const baseDate = currentEnd > now ? currentEnd : now;
+      newEndDate = extendDate(baseDate);
+
+      const subUpdate: any = { status: 'ACTIVE', endDate: newEndDate };
+      if (resolvedPlanId) {
+        subUpdate.planId = resolvedPlanId;
+      }
+      await sub.update(subUpdate);
+    } else if (resolvedPlanId) {
+      newEndDate = extendDate(now);
+      await VillageSubscription.create({
+        villageId,
+        planId: resolvedPlanId,
+        status: 'ACTIVE',
+        startDate: now,
+        endDate: newEndDate,
+        autoRenew: true,
+      });
     }
 
     const village = await Village.findByPk(villageId);
@@ -201,13 +301,17 @@ export const approvePayment = async (req: Request, res: Response): Promise<void>
       invoiceId: invoice.getDataValue('id'),
       villageId,
       villageName,
-      planName: invoice.getDataValue('planName'),
-      durationMonths: invoice.getDataValue('durationMonths'),
+      planName: invoice.getDataValue('planName') || matchedPlan?.getDataValue('name'),
+      durationMonths: rawDuration,
       totalAmount: Number(invoice.getDataValue('totalAmount')) || 0,
       newEndDate
     }, 'APPROVED');
 
-    res.json({ success: true, message: 'Payment approved, subscription extended, notification sent.' });
+    res.json({
+      success: true,
+      message: 'Payment approved, subscription plan updated & extended, notification sent.',
+      data: { villageId, planId: resolvedPlanId, newEndDate }
+    });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -323,7 +427,62 @@ export const getVillageInvoice = async (req: Request, res: Response): Promise<vo
       order: [['createdAt', 'DESC']]
     });
 
+    // Auto-expire invoice UNPAID yang sudah melewati dueDate agar tampilan APK otomatis kembali normal
+    const now = new Date();
+    for (const inv of invoices) {
+      const st = String(inv.getDataValue('status') || '');
+      const dueRaw = inv.getDataValue('dueDate');
+      if (st === 'UNPAID' && dueRaw && new Date(dueRaw) < now) {
+        try {
+          await inv.update({ status: 'EXPIRED' });
+          inv.setDataValue('status', 'EXPIRED');
+        } catch (e) {
+          console.error('Failed auto-expiring overdue UNPAID invoice:', e);
+        }
+      }
+    }
+
     res.json({ success: true, data: invoices });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const cancelInvoice = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const { id } = req.params;
+    const { villageId } = req.body || {};
+
+    const invoice = await Invoice.findByPk(id as string);
+    if (!invoice) {
+      res.status(404).json({ success: false, message: 'Tagihan tidak ditemukan.' });
+      return;
+    }
+
+    if (villageId && String(invoice.getDataValue('villageId')) !== String(villageId)) {
+      res.status(403).json({ success: false, message: 'Akses ditolak: tagihan bukan milik desa ini.' });
+      return;
+    }
+
+    const currentStatus = String(invoice.getDataValue('status') || '');
+    if (currentStatus !== 'UNPAID') {
+      res.status(400).json({
+        success: false,
+        message: currentStatus === 'PAID'
+          ? 'Tagihan yang sudah lunas tidak dapat dibatalkan.'
+          : (currentStatus === 'PENDING_VERIFICATION'
+            ? 'Tagihan sedang diverifikasi admin dan tidak dapat dibatalkan.'
+            : 'Tagihan sudah kedaluwarsa atau dibatalkan sebelumnya.')
+      });
+      return;
+    }
+
+    await invoice.update({ status: 'EXPIRED' });
+    res.json({
+      success: true,
+      message: 'Pesanan tagihan berhasil dibatalkan.',
+      data: invoice
+    });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -373,10 +532,21 @@ export const orderPlan = async (req: Request, res: Response): Promise<void> => {
     const dueDate = addJakartaDays(new Date(), 3); // 3 days to pay in Asia/Jakarta
 
     let invoice;
-    const existingUnpaidInvoice = await Invoice.findOne({
-      where: { villageId, status: 'UNPAID' },
-      order: [['createdAt', 'DESC']]
-    });
+    const requestedInvoiceId = req.body?.invoiceId;
+    let existingUnpaidInvoice = null;
+    if (requestedInvoiceId) {
+      existingUnpaidInvoice = await Invoice.findOne({
+        where: { id: requestedInvoiceId, villageId, status: 'UNPAID' }
+      });
+    }
+    if (!existingUnpaidInvoice) {
+      existingUnpaidInvoice = await Invoice.findOne({
+        where: { villageId, status: 'UNPAID' },
+        order: [['createdAt', 'DESC']]
+      });
+    }
+
+    const resolvedPlanId = plan.getDataValue('id');
 
     if (existingUnpaidInvoice) {
       try {
@@ -388,6 +558,7 @@ export const orderPlan = async (req: Request, res: Response): Promise<void> => {
           taxPercentage,
           kkCount,
           dueDate,
+          planId: resolvedPlanId,
           planName: plan.getDataValue('name'),
           durationMonths: plan.getDataValue('durationMonths') || 1,
           durationUnit: plan.getDataValue('durationUnit') || 'MONTHLY',
@@ -400,6 +571,8 @@ export const orderPlan = async (req: Request, res: Response): Promise<void> => {
             baseAmount,
             kkAmount,
             totalAmount,
+            taxAmount,
+            taxPercentage,
             kkCount,
             dueDate,
             planName: plan.getDataValue('name'),
@@ -430,18 +603,21 @@ export const orderPlan = async (req: Request, res: Response): Promise<void> => {
           kkCount,
           status: 'UNPAID',
           dueDate,
+          planId: resolvedPlanId,
           planName: plan.getDataValue('name'),
           durationMonths: plan.getDataValue('durationMonths') || 1,
           durationUnit: plan.getDataValue('durationUnit') || 'MONTHLY',
         });
       } catch (createErr: any) {
-        console.warn('Fallback Invoice.create 1 (without tax) in orderPlan:', createErr.message);
+        console.warn('Fallback Invoice.create 1 (without planId) in orderPlan:', createErr.message);
         try {
           invoice = await Invoice.create({
             villageId,
             baseAmount,
             kkAmount,
             totalAmount,
+            taxAmount,
+            taxPercentage,
             kkCount,
             status: 'UNPAID',
             dueDate,
@@ -541,6 +717,302 @@ export const updateSaasSettings = async (req: Request, res: Response): Promise<v
     
     const allSettings = await SystemSetting.findAll();
     res.json({ success: true, data: allSettings });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// ==========================================
+// 6. Pembersihan Desa Expired / Suspended (Beserta Semua Tabel Terkait)
+// ==========================================
+
+const getSuperAdminEmail = () => (process.env.SUPERADMIN_EMAIL || 'appsbeem@gmail.com').toLowerCase();
+
+async function getExpiredOrSuspendedCandidates() {
+  const now = new Date();
+  let primaryVillageId = 'village_001';
+  try {
+    const waVillageSetting = await SystemSetting.findOne({ where: { key: 'WA_GROUP_VILLAGE_ID' } });
+    if (waVillageSetting && waVillageSetting.getDataValue('value')) {
+      primaryVillageId = String(waVillageSetting.getDataValue('value')).trim();
+    }
+  } catch (_) {}
+
+  const villages = await Village.findAll({
+    include: [
+      {
+        model: VillageSubscription,
+        as: 'subscriptions',
+        required: false,
+        include: [{ model: SubscriptionPlan, as: 'plan', attributes: ['id', 'name'] }],
+      },
+    ],
+    order: [['createdAt', 'ASC']],
+  });
+
+  const candidates: Array<{
+    villageId: string;
+    name: string;
+    uniqueCode: string;
+    planName: string;
+    status: string;
+    reason: string;
+    endDate: string | null;
+    expiredDays: number;
+    userCount: number;
+    jimpitanCount: number;
+    isProtected: boolean;
+  }> = [];
+
+  for (const v of villages as any[]) {
+    const vId = String(v.getDataValue('id') || '').trim();
+    if (!vId) continue;
+
+    const subs = Array.isArray(v.subscriptions) ? [...v.subscriptions] : [];
+    if (subs.length === 0) continue;
+
+    // Ambil subscription terbaru (id terbesar)
+    subs.sort((a: any, b: any) => Number(b.getDataValue('id') || 0) - Number(a.getDataValue('id') || 0));
+    const latestSub = subs[0];
+
+    const subStatus = String(latestSub.getDataValue('status') || '').toUpperCase();
+    const endRaw = latestSub.getDataValue('endDate');
+    const endDate = endRaw ? new Date(endRaw) : null;
+    const isPastEndDate = endDate !== null && endDate.getTime() < now.getTime();
+    const isSuspendedOrCanceled = subStatus === 'SUSPENDED' || subStatus === 'CANCELED';
+
+    if (!isSuspendedOrCanceled && !isPastEndDate) {
+      continue;
+    }
+
+    const expiredDays = endDate
+      ? Math.max(0, Math.floor((now.getTime() - endDate.getTime()) / (1000 * 60 * 60 * 24)))
+      : 0;
+
+    let reason = 'EXPIRED';
+    if (subStatus === 'SUSPENDED') reason = 'SUSPENDED';
+    else if (subStatus === 'CANCELED') reason = 'CANCELED';
+
+    const userCount = await User.count({ where: { villageId: vId } });
+    const jimpitanCount = await JimpitanHistory.count({ where: { villageId: vId } });
+    const isProtected = vId === primaryVillageId || vId === 'village_001';
+
+    candidates.push({
+      villageId: vId,
+      name: String(v.getDataValue('name') || vId),
+      uniqueCode: String(v.getDataValue('uniqueCode') || '-'),
+      planName: latestSub.plan ? String(latestSub.plan.getDataValue('name') || '-') : '-',
+      status: subStatus || 'EXPIRED',
+      reason,
+      endDate: endDate ? endDate.toISOString() : null,
+      expiredDays,
+      userCount,
+      jimpitanCount,
+      isProtected,
+    });
+  }
+
+  return candidates;
+}
+
+async function purgeVillageAllTables(villageId: string): Promise<{ villageName: string; deletedUsers: number }> {
+  const village = await Village.findByPk(villageId);
+  if (!village) {
+    throw new Error(`Desa ${villageId} tidak ditemukan`);
+  }
+
+  const villageName = String(village.getDataValue('name') || villageId);
+  const villageUniqueCode = village.getDataValue('uniqueCode') ? String(village.getDataValue('uniqueCode')).trim() : null;
+  const adminEmail = getSuperAdminEmail();
+
+  // Ambil semua UID user desa ini (kecualikan Super Admin agar tidak pernah terhapus)
+  const villageUsers = await User.findAll({
+    where: {
+      [Op.or]: [
+        { villageId },
+        ...(villageUniqueCode ? [{ uniqueCode: villageUniqueCode }] : []),
+      ],
+    },
+    attributes: ['uid', 'email'],
+  });
+
+  const deletableUids = villageUsers
+    .filter((u: any) => String(u.getDataValue('email') || '').toLowerCase() !== adminEmail)
+    .map((u: any) => u.getDataValue('uid'))
+    .filter(Boolean);
+
+  await sequelize.transaction(async (t) => {
+    await sequelize.query('SET FOREIGN_KEY_CHECKS = 0;', { transaction: t });
+    try {
+      // 1. Group Read States
+      await GroupReadState.destroy({
+        where: {
+          [Op.or]: [
+            { roomId: `GROUP_${villageId}` },
+            ...(deletableUids.length > 0 ? [{ userId: { [Op.in]: deletableUids } }] : []),
+          ],
+        },
+        transaction: t,
+      });
+
+      // 2. Chat Messages
+      await ChatMessage.destroy({
+        where: {
+          [Op.or]: [
+            { villageId },
+            { roomId: `GROUP_${villageId}` },
+            ...(deletableUids.length > 0
+              ? [
+                  { senderUid: { [Op.in]: deletableUids } },
+                  { receiverUid: { [Op.in]: deletableUids } },
+                ]
+              : []),
+          ],
+        },
+        transaction: t,
+      });
+
+      // 3. Jimpitan History
+      await JimpitanHistory.destroy({ where: { villageId }, transaction: t });
+
+      // 4. Dues Journal
+      await DuesJournal.destroy({ where: { villageId }, transaction: t });
+
+      // 5. Inventory Loans & Items
+      await InventoryLoan.destroy({ where: { villageId }, transaction: t });
+      await InventoryItem.destroy({ where: { villageId }, transaction: t });
+
+      // 6. Exemptions & Tariffs
+      await Exemption.destroy({ where: { villageId }, transaction: t });
+      await Tariff.destroy({ where: { villageId }, transaction: t });
+
+      // 7. Schedules
+      await Schedule.destroy({ where: { villageId }, transaction: t });
+
+      // 8. Slides
+      await Slide.destroy({ where: { villageId }, transaction: t });
+
+      // 9. Menus
+      await Menu.destroy({ where: { villageId }, transaction: t });
+
+      // 10. Roles
+      await Role.destroy({
+        where: {
+          [Op.or]: [
+            { villageId },
+            ...(deletableUids.length > 0 ? [{ userId: { [Op.in]: deletableUids } }] : []),
+          ],
+        },
+        transaction: t,
+      });
+
+      // 11. SaaS Invoices & Village Subscriptions
+      await Invoice.destroy({ where: { villageId }, transaction: t });
+      await VillageSubscription.destroy({ where: { villageId }, transaction: t });
+
+      // 12. WA Blast History
+      await WaBlastHistory.destroy({ where: { villageId }, transaction: t });
+
+      // 13. Activity Logs milik desa ini
+      try {
+        await ActivityLog.destroy({ where: { villageId }, transaction: t });
+      } catch (_) {}
+
+      // 14. Users (hanya UID yang boleh dihapus, lindungi akun Super Admin)
+      if (deletableUids.length > 0) {
+        await User.destroy({
+          where: { uid: { [Op.in]: deletableUids } },
+          transaction: t,
+        });
+      }
+
+      // 15. Villages
+      await village.destroy({ transaction: t });
+    } finally {
+      await sequelize.query('SET FOREIGN_KEY_CHECKS = 1;', { transaction: t });
+    }
+  });
+
+  return { villageName, deletedUsers: deletableUids.length };
+}
+
+export const previewExpiredSuspendedVillages = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const candidates = await getExpiredOrSuspendedCandidates();
+    res.json({
+      success: true,
+      total: candidates.length,
+      data: candidates,
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const cleanupExpiredSuspendedVillages = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const requestedIds: string[] | null = Array.isArray(req.body?.villageIds)
+      ? req.body.villageIds.map((id: any) => String(id).trim()).filter(Boolean)
+      : null;
+
+    const candidates = await getExpiredOrSuspendedCandidates();
+    const candidateMap = new Map(candidates.map((c) => [c.villageId, c]));
+
+    const targets = requestedIds
+      ? requestedIds
+          .map((id) => candidateMap.get(id))
+          .filter((c): c is NonNullable<typeof c> => !!c && !c.isProtected)
+      : candidates.filter((c) => !c.isProtected);
+
+    if (targets.length === 0) {
+      res.json({
+        success: true,
+        message: 'Tidak ada desa berstatus Expired / Suspended yang perlu dibersihkan.',
+        data: { deletedCount: 0, deletedVillages: [], errors: [] },
+      });
+      return;
+    }
+
+    const deletedVillages: Array<{ villageId: string; name: string; status: string; deletedUsers: number }> = [];
+    const errors: Array<{ villageId: string; error: string }> = [];
+
+    for (const target of targets) {
+      try {
+        const result = await purgeVillageAllTables(target.villageId);
+        deletedVillages.push({
+          villageId: target.villageId,
+          name: result.villageName,
+          status: target.reason,
+          deletedUsers: result.deletedUsers,
+        });
+      } catch (err: any) {
+        errors.push({ villageId: target.villageId, error: err?.message || String(err) });
+      }
+    }
+
+    if (deletedVillages.length > 0) {
+      await logActivity({
+        villageId: null,
+        userId: req.firebaseUser?.uid || 'SUPER_ADMIN',
+        userName: 'Super Admin',
+        userEmail: req.firebaseUser?.email || getSuperAdminEmail(),
+        userRole: 'SUPER_ADMIN',
+        action: 'CLEANUP_EXPIRED_VILLAGES',
+        description: `Pembersihan permanen ${deletedVillages.length} desa Expired/Suspended beserta seluruh tabel terkait: ${deletedVillages.map((d) => `${d.name} (${d.deletedUsers} warga)`).join(', ')}`,
+        details: { deletedVillages, errors },
+        req,
+      });
+    }
+
+    res.json({
+      success: true,
+      message: `${deletedVillages.length} desa Expired/Suspended beserta seluruh data terkait berhasil dibersihkan permanen.`,
+      data: {
+        deletedCount: deletedVillages.length,
+        deletedVillages,
+        errors,
+      },
+    });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }

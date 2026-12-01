@@ -37,6 +37,7 @@ export class Invoice extends Model {}
 Invoice.init({
   id: { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
   villageId: { type: DataTypes.STRING(128), allowNull: false },
+  planId: { type: DataTypes.INTEGER, allowNull: true },
   planName: { type: DataTypes.STRING(255), allowNull: true },
   durationMonths: { type: DataTypes.INTEGER, allowNull: true, defaultValue: 1 },
   durationUnit: { type: DataTypes.STRING(50), allowNull: true, defaultValue: 'MONTHLY' },

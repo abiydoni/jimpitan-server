@@ -43,6 +43,7 @@ exports.Invoice = Invoice;
 Invoice.init({
     id: { type: sequelize_1.DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
     villageId: { type: sequelize_1.DataTypes.STRING(128), allowNull: false },
+    planId: { type: sequelize_1.DataTypes.INTEGER, allowNull: true },
     planName: { type: sequelize_1.DataTypes.STRING(255), allowNull: true },
     durationMonths: { type: sequelize_1.DataTypes.INTEGER, allowNull: true, defaultValue: 1 },
     durationUnit: { type: sequelize_1.DataTypes.STRING(50), allowNull: true, defaultValue: 'MONTHLY' },

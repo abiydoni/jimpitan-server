@@ -3,8 +3,9 @@ import {
   getPlans, createPlan, updatePlan, deletePlan,
   getVillageSubscriptions, getVillageSubscription, assignSubscription, updateSubscription,
   getAllInvoices, approvePayment, rejectPayment, deleteInvoice, resendInvoiceNotification,
-  getVillageInvoice, orderPlan, uploadPaymentProof,
-  getSaasSettings, updateSaasSettings
+  getVillageInvoice, orderPlan, uploadPaymentProof, cancelInvoice,
+  getSaasSettings, updateSaasSettings,
+  previewExpiredSuspendedVillages, cleanupExpiredSuspendedVillages
 } from '../controllers/saasController';
 import { optionalVerifyFirebaseToken } from '../middlewares/authMiddleware';
 
@@ -28,6 +29,8 @@ router.delete('/plans/:id', deletePlan);
 router.get('/subscriptions', getVillageSubscriptions);
 router.post('/subscriptions/assign', assignSubscription);
 router.put('/subscriptions/:villageId', updateSubscription);
+router.get('/cleanup-expired/preview', previewExpiredSuspendedVillages);
+router.post('/cleanup-expired/execute', optionalVerifyFirebaseToken, cleanupExpiredSuspendedVillages);
 
 // Invoices
 router.get('/invoices', getAllInvoices);
@@ -48,5 +51,6 @@ router.get('/village/:villageId/subscription', getVillageSubscription);
 router.get('/village/:villageId/invoices', getVillageInvoice);
 router.post('/village/:villageId/invoices/order', optionalVerifyFirebaseToken, orderPlan);
 router.post('/invoices/:id/upload-proof', optionalVerifyFirebaseToken, uploadPaymentProof);
+router.post('/invoices/:id/cancel', optionalVerifyFirebaseToken, cancelInvoice);
 
 export default router;

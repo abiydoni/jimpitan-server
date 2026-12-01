@@ -185,6 +185,10 @@ const generateInvoices = async () => {
         if (!existingInvoice) {
             await models_1.Invoice.create({
                 villageId,
+                planId: plan.getDataValue('id'),
+                planName: plan.getDataValue('name'),
+                durationMonths: plan.getDataValue('durationMonths') || 1,
+                durationUnit: plan.getDataValue('durationUnit') || 'MONTHLY',
                 baseAmount,
                 kkAmount,
                 totalAmount,
@@ -197,25 +201,34 @@ const generateInvoices = async () => {
     }
 };
 /**
- * 2. AUTO-SUSPEND (H+3)
- * Mencari invoice UNPAID yang jatuh temponya sudah lewat 3 hari lalu.
- * Jika ditemukan, ubah status village_subscriptions menjadi SUSPENDED.
+ * 2. AUTO-EXPIRE INVOICE & AUTO-SUSPEND LANGGANAN (H+3)
+ * - Invoice UNPAID yang melewati dueDate otomatis diubah menjadi EXPIRED (tanpa langsung mensuspend desa yang masih aktif).
+ * - Desa HANYA diubah menjadi SUSPENDED jika endDate langganannya di village_subscriptions memang sudah lewat 3 hari (H+3).
  */
 const executeAutoSuspend = async () => {
-    const gracePeriodEnd = (0, jakartaTime_1.addJakartaDays)(new Date(), -3);
-    // Cari invoice UNPAID yang sudah melebihi masa tenggang (dueDate < H-3)
+    const now = new Date();
+    const gracePeriodEnd = (0, jakartaTime_1.addJakartaDays)(now, -3);
+    // 2a. Tandai invoice UNPAID yang melewati dueDate menjadi EXPIRED
     const expiredInvoices = await models_1.Invoice.findAll({
         where: {
             status: 'UNPAID',
-            dueDate: { [sequelize_1.Op.lte]: gracePeriodEnd }
+            dueDate: { [sequelize_1.Op.lte]: now }
         }
     });
     for (const invoice of expiredInvoices) {
-        const villageId = invoice.getDataValue('villageId');
-        // Ubah status langganan desa menjadi SUSPENDED
-        await models_1.VillageSubscription.update({ status: 'SUSPENDED' }, { where: { villageId, status: { [sequelize_1.Op.ne]: 'SUSPENDED' } } });
-        // Ubah status invoice menjadi EXPIRED (atau biarkan UNPAID tapi desa tersuspend)
         await invoice.update({ status: 'EXPIRED' });
-        console.log(`🚫 [CRON] Village ${villageId} SUSPENDED karena menunggak lebih dari 3 hari.`);
+        console.log(`⏰ [CRON] Invoice #${invoice.getDataValue('id')} (Village ${invoice.getDataValue('villageId')}) ditandai EXPIRED karena melewati dueDate.`);
+    }
+    // 2b. Suspend HANYA desa yang masa aktif langganannya (endDate) benar-benar sudah lewat masa tenggang (H+3)
+    const expiredSubs = await models_1.VillageSubscription.findAll({
+        where: {
+            status: { [sequelize_1.Op.in]: ['ACTIVE', 'GRACE_PERIOD'] },
+            endDate: { [sequelize_1.Op.lte]: gracePeriodEnd }
+        }
+    });
+    for (const sub of expiredSubs) {
+        const villageId = sub.getDataValue('villageId');
+        await sub.update({ status: 'SUSPENDED' });
+        console.log(`🚫 [CRON] Village ${villageId} SUSPENDED karena masa aktif langganan (endDate) sudah berakhir lebih dari 3 hari.`);
     }
 };

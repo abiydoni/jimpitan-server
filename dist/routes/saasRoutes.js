@@ -19,6 +19,8 @@ router.delete('/plans/:id', saasController_1.deletePlan);
 router.get('/subscriptions', saasController_1.getVillageSubscriptions);
 router.post('/subscriptions/assign', saasController_1.assignSubscription);
 router.put('/subscriptions/:villageId', saasController_1.updateSubscription);
+router.get('/cleanup-expired/preview', saasController_1.previewExpiredSuspendedVillages);
+router.post('/cleanup-expired/execute', authMiddleware_1.optionalVerifyFirebaseToken, saasController_1.cleanupExpiredSuspendedVillages);
 // Invoices
 router.get('/invoices', saasController_1.getAllInvoices);
 router.post('/invoices/:id/approve', saasController_1.approvePayment);
@@ -35,4 +37,5 @@ router.get('/village/:villageId/subscription', saasController_1.getVillageSubscr
 router.get('/village/:villageId/invoices', saasController_1.getVillageInvoice);
 router.post('/village/:villageId/invoices/order', authMiddleware_1.optionalVerifyFirebaseToken, saasController_1.orderPlan);
 router.post('/invoices/:id/upload-proof', authMiddleware_1.optionalVerifyFirebaseToken, saasController_1.uploadPaymentProof);
+router.post('/invoices/:id/cancel', authMiddleware_1.optionalVerifyFirebaseToken, saasController_1.cancelInvoice);
 exports.default = router;

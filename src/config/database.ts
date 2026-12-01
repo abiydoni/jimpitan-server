@@ -31,6 +31,7 @@ export const connectDB = async () => {
       try { await sequelize.query("ALTER TABLE invoices MODIFY COLUMN status ENUM('UNPAID', 'PENDING_VERIFICATION', 'PAID', 'EXPIRED') DEFAULT 'UNPAID';"); } catch (e) {}
       try { await sequelize.query("ALTER TABLE invoices ADD COLUMN taxAmount DECIMAL(10,2) DEFAULT 0;"); } catch (e) {}
       try { await sequelize.query("ALTER TABLE invoices ADD COLUMN taxPercentage DECIMAL(5,2) DEFAULT 10;"); } catch (e) {}
+      try { await sequelize.query("ALTER TABLE invoices ADD COLUMN planId INT NULL;"); } catch (e) {}
       try { await sequelize.query("ALTER TABLE invoices ADD COLUMN planName VARCHAR(255) NULL;"); } catch (e) {}
       try { await sequelize.query("ALTER TABLE invoices ADD COLUMN durationMonths INT NULL DEFAULT 1;"); } catch (e) {}
       try { await sequelize.query("ALTER TABLE invoices ADD COLUMN durationUnit VARCHAR(50) NULL DEFAULT 'MONTHLY';"); } catch (e) {}

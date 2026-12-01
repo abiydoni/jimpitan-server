@@ -43,6 +43,10 @@ const connectDB = async () => {
             }
             catch (e) { }
             try {
+                await exports.sequelize.query("ALTER TABLE invoices ADD COLUMN planId INT NULL;");
+            }
+            catch (e) { }
+            try {
                 await exports.sequelize.query("ALTER TABLE invoices ADD COLUMN planName VARCHAR(255) NULL;");
             }
             catch (e) { }
