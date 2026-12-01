@@ -49,3 +49,7 @@ echo $message . "\n\n";
 
 echo "--- Mengirim via Appsbee WA ---\n";
 sendToWhatsAppGroup($waConfig, $message);
+$waDiag = getLastWaSendResult();
+if ($waDiag !== null) {
+    echo "\nDetail WA:\n" . json_encode($waDiag, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE) . "\n";
+}
