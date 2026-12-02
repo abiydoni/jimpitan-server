@@ -3,14 +3,14 @@ import {
   getChatContacts, getMessages, sendMessage, updateMessage, 
   getUnreadCounts, markMessagesRead, testVillageNotification 
 } from '../controllers/chatController';
-import { optionalVerifyFirebaseToken } from '../middlewares/authMiddleware';
+import { verifyFirebaseToken, requireSuperAdmin } from '../middlewares/authMiddleware';
 
 const router = Router();
 
-router.use(optionalVerifyFirebaseToken);
+router.use(verifyFirebaseToken);
 
 // /api/chat/test-village-notification (Uji coba kirim pesan pendaftaran desa ke GROUP_ADMINS)
-router.post('/test-village-notification', testVillageNotification);
+router.post('/test-village-notification', requireSuperAdmin, testVillageNotification);
 
 // /api/chat/:villageId/users
 router.get('/:villageId/users', getChatContacts);

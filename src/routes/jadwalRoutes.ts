@@ -1,7 +1,9 @@
 import { Router } from 'express';
 import { getSchedules, updateSchedule } from '../controllers/jadwalController';
+import { verifyFirebaseToken } from '../middlewares/authMiddleware';
 
 const router = Router();
+router.use(verifyFirebaseToken);
 
 // /api/jadwal/:villageId
 router.get('/:villageId', getSchedules);

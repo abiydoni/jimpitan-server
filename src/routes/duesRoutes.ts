@@ -1,8 +1,10 @@
 import { Router } from 'express';
 import { getDuesJournals, createDuesJournal, deleteDuesJournal, getTariffs, getExemptions, getJimpitanHistory } from '../controllers/duesController';
 import { checkSubscription } from '../middlewares/saasMiddleware';
+import { verifyFirebaseToken } from '../middlewares/authMiddleware';
 
 const router = Router();
+router.use(verifyFirebaseToken);
 router.use(checkSubscription);
 
 // /api/dues/:villageId

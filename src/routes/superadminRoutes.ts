@@ -1,7 +1,10 @@
 import { Router } from 'express';
 import { getDashboardSummary, getVillages, updateVillageConfig, getSystemStatus, getChatContacts, updateFcmToken } from '../controllers/superadminController';
+import { verifyFirebaseToken, requireSuperAdmin } from '../middlewares/authMiddleware';
 
 const router = Router();
+router.use(verifyFirebaseToken);
+router.use(requireSuperAdmin);
 
 // /api/superadmin/dashboard-summary
 router.get('/dashboard-summary', getDashboardSummary);

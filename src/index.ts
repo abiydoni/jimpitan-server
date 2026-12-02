@@ -22,6 +22,7 @@ import path from 'path';
 import { initSaasCronJobs } from './cron/saasJobs';
 import { addStartupLog } from './utils/startupLogs';
 import { User, Role } from './models';
+import { verifyFirebaseToken, requireSuperAdmin } from './middlewares/authMiddleware';
 
 // Inisialisasi model-model agar di-load oleh Sequelize
 import './models';
@@ -95,9 +96,9 @@ app.use('/api/wa', waRoutes);
 //   res.send('API Jimpitan Backend berjalan normal.');
 // });
 
-// Endpoint sementara untuk menguji FCM Sync
-app.get('/test-fcm/:villageId', async (req, res) => {
-  const { villageId } = req.params;
+// Endpoint untuk menguji FCM Sync (Khusus Super Admin)
+app.get('/test-fcm/:villageId', verifyFirebaseToken, requireSuperAdmin, async (req, res) => {
+  const villageId = String(req.params.villageId || '');
   try {
     await sendSyncNotification(villageId, 'TEST_SYNC');
     res.json({ success: true, message: `Pesan FCM berhasil dikirim ke villageId: ${villageId}` });

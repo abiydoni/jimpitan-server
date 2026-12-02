@@ -27,6 +27,7 @@ const path_1 = __importDefault(require("path"));
 const saasJobs_1 = require("./cron/saasJobs");
 const startupLogs_1 = require("./utils/startupLogs");
 const models_1 = require("./models");
+const authMiddleware_1 = require("./middlewares/authMiddleware");
 // Inisialisasi model-model agar di-load oleh Sequelize
 require("./models");
 dotenv_1.default.config();
@@ -88,9 +89,9 @@ app.use('/api/wa', waRoutes_1.default);
 // app.get('/', (req, res) => {
 //   res.send('API Jimpitan Backend berjalan normal.');
 // });
-// Endpoint sementara untuk menguji FCM Sync
-app.get('/test-fcm/:villageId', async (req, res) => {
-    const { villageId } = req.params;
+// Endpoint untuk menguji FCM Sync (Khusus Super Admin)
+app.get('/test-fcm/:villageId', authMiddleware_1.verifyFirebaseToken, authMiddleware_1.requireSuperAdmin, async (req, res) => {
+    const villageId = String(req.params.villageId || '');
     try {
         await (0, firebaseService_1.sendSyncNotification)(villageId, 'TEST_SYNC');
         res.json({ success: true, message: `Pesan FCM berhasil dikirim ke villageId: ${villageId}` });

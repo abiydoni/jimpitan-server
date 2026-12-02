@@ -12,11 +12,24 @@ import {
   verifyFirebaseToken,
   requireSelf,
   requireSelfOrSuperAdmin,
+  requireSuperAdmin,
+  AuthRequest,
 } from '../middlewares/authMiddleware';
 
 const router = Router();
 
 router.use(verifyFirebaseToken);
+
+// Endpoint verifikasi token Super Admin (digunakan oleh jimpitan-backend PHP filter)
+router.get('/verify-superadmin', requireSuperAdmin, (req, res) => {
+  const fbUser = (req as AuthRequest).firebaseUser;
+  res.json({
+    success: true,
+    isSuperAdmin: true,
+    uid: fbUser?.uid || null,
+    email: fbUser?.email || null,
+  });
+});
 
 router.post('/register', requireSelf('uid'), registerUser);
 router.get('/sync/:uid', requireSelf('uid'), syncUser);

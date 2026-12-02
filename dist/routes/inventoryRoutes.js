@@ -2,7 +2,9 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 const express_1 = require("express");
 const inventoryController_1 = require("../controllers/inventoryController");
+const authMiddleware_1 = require("../middlewares/authMiddleware");
 const router = (0, express_1.Router)();
+router.use(authMiddleware_1.verifyFirebaseToken);
 // /api/inventory/:villageId
 router.get('/:villageId', inventoryController_1.getInventoryItems);
 // /api/inventory

@@ -7,6 +7,7 @@ const uuid_1 = require("uuid");
 const jakartaTime_1 = require("../utils/jakartaTime");
 const notificationHelper_1 = require("../utils/notificationHelper");
 const activityLogger_1 = require("../utils/activityLogger");
+const authMiddleware_1 = require("../middlewares/authMiddleware");
 // Villages
 const getVillages = async (req, res) => {
     try {
@@ -1176,6 +1177,33 @@ const updateUserRoles = async (req, res) => {
             res.status(404).json({ success: false, message: 'User not found' });
             await transaction.rollback();
             return;
+        }
+        // Proteksi eskalasi hak akses (Privilege Escalation Guard)
+        const fbUser = req.firebaseUser;
+        const callerIsSuperAdmin = fbUser ? await (0, authMiddleware_1.isSuperAdminUser)(fbUser.uid, fbUser.email) : false;
+        const normalizedRequestedRoles = roles.map((r) => String(r || '').trim().toUpperCase());
+        if (!callerIsSuperAdmin) {
+            if (normalizedRequestedRoles.includes('SUPER_ADMIN')) {
+                res.status(403).json({ success: false, message: 'Hanya Super Admin yang dapat memberikan hak akses SUPER_ADMIN' });
+                await transaction.rollback();
+                return;
+            }
+            const targetIsSuperAdmin = await (0, authMiddleware_1.isSuperAdminUser)(uid, user.getDataValue('email'));
+            if (targetIsSuperAdmin) {
+                res.status(403).json({ success: false, message: 'Tidak diizinkan mengubah hak akses akun Super Admin' });
+                await transaction.rollback();
+                return;
+            }
+            if (fbUser) {
+                const callerUser = await models_1.User.findByPk(fbUser.uid, { transaction });
+                const callerVillageId = callerUser?.getDataValue('villageId');
+                const targetVillageId = user.getDataValue('villageId');
+                if (!callerVillageId || (targetVillageId && callerVillageId !== targetVillageId)) {
+                    res.status(403).json({ success: false, message: 'Tidak diizinkan mengubah jabatan warga dari desa lain' });
+                    await transaction.rollback();
+                    return;
+                }
+            }
         }
         // Hapus role lama untuk user ini
         await models_1.Role.destroy({ where: { userId: uid }, transaction });

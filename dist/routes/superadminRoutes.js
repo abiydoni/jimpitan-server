@@ -2,7 +2,10 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 const express_1 = require("express");
 const superadminController_1 = require("../controllers/superadminController");
+const authMiddleware_1 = require("../middlewares/authMiddleware");
 const router = (0, express_1.Router)();
+router.use(authMiddleware_1.verifyFirebaseToken);
+router.use(authMiddleware_1.requireSuperAdmin);
 // /api/superadmin/dashboard-summary
 router.get('/dashboard-summary', superadminController_1.getDashboardSummary);
 // /api/superadmin/villages

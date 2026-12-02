@@ -8,25 +8,27 @@ import {
   getBlastHistory, 
   deleteBlastHistory 
 } from '../controllers/waController';
-import { verifyFirebaseToken, optionalVerifyFirebaseToken } from '../middlewares/authMiddleware';
+import { verifyFirebaseToken, requireSuperAdmin } from '../middlewares/authMiddleware';
 
 const router = Router();
+router.use(verifyFirebaseToken);
+router.use(requireSuperAdmin);
 
 // Daftar Penerima KK
-router.get('/recipients', optionalVerifyFirebaseToken, getRecipients);
+router.get('/recipients', getRecipients);
 
 // Konfigurasi Gateway & Template
-router.get('/settings', optionalVerifyFirebaseToken, getSettings);
-router.put('/settings', verifyFirebaseToken, updateSettings);
+router.get('/settings', getSettings);
+router.put('/settings', updateSettings);
 
 // Uji coba kirim pesan
-router.post('/test', verifyFirebaseToken, testSend);
+router.post('/test', testSend);
 
 // Eksekusi Blasting Massal
-router.post('/blast', verifyFirebaseToken, sendBlast);
+router.post('/blast', sendBlast);
 
 // Riwayat Pengiriman
-router.get('/history', optionalVerifyFirebaseToken, getBlastHistory);
-router.delete('/history/:id', verifyFirebaseToken, deleteBlastHistory);
+router.get('/history', getBlastHistory);
+router.delete('/history/:id', deleteBlastHistory);
 
 export default router;

@@ -7,40 +7,43 @@ import {
   getSaasSettings, updateSaasSettings,
   previewExpiredSuspendedVillages, cleanupExpiredSuspendedVillages
 } from '../controllers/saasController';
-import { optionalVerifyFirebaseToken } from '../middlewares/authMiddleware';
+import { verifyFirebaseToken, requireSuperAdmin } from '../middlewares/authMiddleware';
 
 const router = Router();
+
+// Seluruh endpoint SaaS wajib login (Firebase Token)
+router.use(verifyFirebaseToken);
 
 // ==========================================
 // RUTE SUPERADMIN (Manajemen SaaS)
 // ==========================================
 
-// Settings
+// Settings (GET diakses APK untuk rekening & pajak; PUT khusus Super Admin)
 router.get('/settings', getSaasSettings);
-router.put('/settings', updateSaasSettings);
+router.put('/settings', requireSuperAdmin, updateSaasSettings);
 
-// Plans
+// Plans (GET diakses APK untuk pilih paket; write khusus Super Admin)
 router.get('/plans', getPlans);
-router.post('/plans', createPlan);
-router.put('/plans/:id', updatePlan);
-router.delete('/plans/:id', deletePlan);
+router.post('/plans', requireSuperAdmin, createPlan);
+router.put('/plans/:id', requireSuperAdmin, updatePlan);
+router.delete('/plans/:id', requireSuperAdmin, deletePlan);
 
-// Subscriptions
-router.get('/subscriptions', getVillageSubscriptions);
-router.post('/subscriptions/assign', assignSubscription);
-router.put('/subscriptions/:villageId', updateSubscription);
-router.get('/cleanup-expired/preview', previewExpiredSuspendedVillages);
-router.post('/cleanup-expired/execute', optionalVerifyFirebaseToken, cleanupExpiredSuspendedVillages);
+// Subscriptions (Khusus Super Admin)
+router.get('/subscriptions', requireSuperAdmin, getVillageSubscriptions);
+router.post('/subscriptions/assign', requireSuperAdmin, assignSubscription);
+router.put('/subscriptions/:villageId', requireSuperAdmin, updateSubscription);
+router.get('/cleanup-expired/preview', requireSuperAdmin, previewExpiredSuspendedVillages);
+router.post('/cleanup-expired/execute', requireSuperAdmin, cleanupExpiredSuspendedVillages);
 
-// Invoices
-router.get('/invoices', getAllInvoices);
-router.post('/invoices/:id/approve', approvePayment);
-router.post('/invoices/:id/reject', rejectPayment);
-router.post('/invoices/:id/resend-notification', resendInvoiceNotification);
-router.delete('/invoices/:id', deleteInvoice);
+// Invoices (Khusus Super Admin)
+router.get('/invoices', requireSuperAdmin, getAllInvoices);
+router.post('/invoices/:id/approve', requireSuperAdmin, approvePayment);
+router.post('/invoices/:id/reject', requireSuperAdmin, rejectPayment);
+router.post('/invoices/:id/resend-notification', requireSuperAdmin, resendInvoiceNotification);
+router.delete('/invoices/:id', requireSuperAdmin, deleteInvoice);
 
 // ==========================================
-// RUTE PUBLIK / PENGGUNA (Untuk Warga / RT)
+// RUTE PENGGUNA TERAUTENTIKASI (Untuk Warga / RT)
 // ==========================================
 
 // Get subscription untuk desa spesifik
@@ -49,8 +52,8 @@ router.get('/village/:villageId/subscription', getVillageSubscription);
 
 // Get invoice untuk desa spesifik
 router.get('/village/:villageId/invoices', getVillageInvoice);
-router.post('/village/:villageId/invoices/order', optionalVerifyFirebaseToken, orderPlan);
-router.post('/invoices/:id/upload-proof', optionalVerifyFirebaseToken, uploadPaymentProof);
-router.post('/invoices/:id/cancel', optionalVerifyFirebaseToken, cancelInvoice);
+router.post('/village/:villageId/invoices/order', orderPlan);
+router.post('/invoices/:id/upload-proof', uploadPaymentProof);
+router.post('/invoices/:id/cancel', cancelInvoice);
 
 export default router;

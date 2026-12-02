@@ -10,7 +10,10 @@ import {
   cancelLoan
 } from '../controllers/inventoryController';
 
+import { verifyFirebaseToken } from '../middlewares/authMiddleware';
+
 const router = Router();
+router.use(verifyFirebaseToken);
 
 // /api/inventory/:villageId
 router.get('/:villageId', getInventoryItems);

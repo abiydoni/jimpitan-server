@@ -3,7 +3,9 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const express_1 = require("express");
 const duesController_1 = require("../controllers/duesController");
 const saasMiddleware_1 = require("../middlewares/saasMiddleware");
+const authMiddleware_1 = require("../middlewares/authMiddleware");
 const router = (0, express_1.Router)();
+router.use(authMiddleware_1.verifyFirebaseToken);
 router.use(saasMiddleware_1.checkSubscription);
 // /api/dues/:villageId
 router.get('/:villageId', duesController_1.getDuesJournals);

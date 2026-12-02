@@ -16,6 +16,17 @@ export const verifyFirebaseToken = async (
   res: Response,
   next: NextFunction,
 ): Promise<void> => {
+  // Izinkan komunikasi server-to-server terpercaya jika x-admin-key cocok dengan ADMIN_API_KEY
+  const adminKey = req.headers['x-admin-key'];
+  if (process.env.ADMIN_API_KEY && adminKey === process.env.ADMIN_API_KEY) {
+    (req as AuthRequest).firebaseUser = {
+      uid: 'SUPER_ADMIN',
+      email: superAdminEmail(),
+    };
+    next();
+    return;
+  }
+
   const authHeader = req.headers.authorization;
   if (!authHeader?.startsWith('Bearer ')) {
     res.status(401).json({ success: false, message: 'Token autentikasi diperlukan' });

@@ -5,6 +5,16 @@ const auth_1 = require("firebase-admin/auth");
 const models_1 = require("../models");
 const superAdminEmail = () => process.env.SUPERADMIN_EMAIL || 'appsbeem@gmail.com';
 const verifyFirebaseToken = async (req, res, next) => {
+    // Izinkan komunikasi server-to-server terpercaya jika x-admin-key cocok dengan ADMIN_API_KEY
+    const adminKey = req.headers['x-admin-key'];
+    if (process.env.ADMIN_API_KEY && adminKey === process.env.ADMIN_API_KEY) {
+        req.firebaseUser = {
+            uid: 'SUPER_ADMIN',
+            email: superAdminEmail(),
+        };
+        next();
+        return;
+    }
     const authHeader = req.headers.authorization;
     if (!authHeader?.startsWith('Bearer ')) {
         res.status(401).json({ success: false, message: 'Token autentikasi diperlukan' });
