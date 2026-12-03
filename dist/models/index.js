@@ -14,7 +14,7 @@ var __exportStar = (this && this.__exportStar) || function(m, exports) {
     for (var p in m) if (p !== "default" && !Object.prototype.hasOwnProperty.call(exports, p)) __createBinding(exports, m, p);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.sequelize = exports.ActivityLog = exports.WaBlastHistory = exports.SystemSetting = exports.JimpitanHistory = exports.DuesJournal = exports.InventoryLoan = exports.InventoryItem = exports.Exemption = exports.Tariff = exports.Schedule = exports.Slide = exports.GroupReadState = exports.ChatMessage = exports.Menu = exports.UserRole = exports.Role = exports.User = exports.Village = void 0;
+exports.sequelize = exports.EmergencyContact = exports.Announcement = exports.ActivityLog = exports.WaBlastHistory = exports.SystemSetting = exports.JimpitanHistory = exports.DuesJournal = exports.InventoryLoan = exports.InventoryItem = exports.Exemption = exports.Tariff = exports.Schedule = exports.Slide = exports.GroupReadState = exports.ChatMessage = exports.Menu = exports.UserRole = exports.Role = exports.User = exports.Village = void 0;
 const sequelize_1 = require("sequelize");
 const database_1 = require("../config/database");
 Object.defineProperty(exports, "sequelize", { enumerable: true, get: function () { return database_1.sequelize; } });
@@ -390,3 +390,41 @@ ActivityLog.init({
 // ActivityLog milik Village
 Village.hasMany(ActivityLog, { foreignKey: 'villageId', constraints: false });
 ActivityLog.belongsTo(Village, { foreignKey: 'villageId', constraints: false });
+// ---------------------------
+// 13. Model Announcement (Pengumuman & Agenda RT)
+// ---------------------------
+class Announcement extends sequelize_1.Model {
+}
+exports.Announcement = Announcement;
+Announcement.init({
+    id: { type: sequelize_1.DataTypes.STRING(128), primaryKey: true, defaultValue: sequelize_1.DataTypes.UUIDV4 },
+    villageId: { type: sequelize_1.DataTypes.STRING(128), allowNull: false },
+    title: { type: sequelize_1.DataTypes.STRING(255), allowNull: false },
+    content: { type: sequelize_1.DataTypes.TEXT, allowNull: false },
+    category: { type: sequelize_1.DataTypes.STRING(50), defaultValue: 'UMUM' },
+    eventDate: { type: sequelize_1.DataTypes.STRING(100), allowNull: true },
+    eventLocation: { type: sequelize_1.DataTypes.STRING(255), allowNull: true },
+    isPinned: { type: sequelize_1.DataTypes.BOOLEAN, defaultValue: false },
+    createdByUid: { type: sequelize_1.DataTypes.STRING(128), allowNull: true },
+    createdByName: { type: sequelize_1.DataTypes.STRING(255), allowNull: true },
+}, { sequelize: database_1.sequelize, modelName: 'announcement', tableName: 'announcements', timestamps: true });
+Village.hasMany(Announcement, { foreignKey: 'villageId', constraints: false });
+Announcement.belongsTo(Village, { foreignKey: 'villageId', constraints: false });
+// ---------------------------
+// 14. Model EmergencyContact (Kontak Penting & Darurat RT)
+// ---------------------------
+class EmergencyContact extends sequelize_1.Model {
+}
+exports.EmergencyContact = EmergencyContact;
+EmergencyContact.init({
+    id: { type: sequelize_1.DataTypes.STRING(128), primaryKey: true, defaultValue: sequelize_1.DataTypes.UUIDV4 },
+    villageId: { type: sequelize_1.DataTypes.STRING(128), allowNull: false },
+    name: { type: sequelize_1.DataTypes.STRING(255), allowNull: false },
+    roleLabel: { type: sequelize_1.DataTypes.STRING(100), allowNull: true },
+    phone: { type: sequelize_1.DataTypes.STRING(50), allowNull: false },
+    category: { type: sequelize_1.DataTypes.STRING(50), defaultValue: 'RT' },
+    notes: { type: sequelize_1.DataTypes.STRING(255), allowNull: true },
+    sortOrder: { type: sequelize_1.DataTypes.INTEGER, defaultValue: 0 },
+}, { sequelize: database_1.sequelize, modelName: 'emergencyContact', tableName: 'emergency_contacts', timestamps: true });
+Village.hasMany(EmergencyContact, { foreignKey: 'villageId', constraints: false });
+EmergencyContact.belongsTo(Village, { foreignKey: 'villageId', constraints: false });

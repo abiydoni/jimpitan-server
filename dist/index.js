@@ -23,6 +23,7 @@ const monitorRoutes_1 = __importDefault(require("./routes/monitorRoutes"));
 const configRoutes_1 = __importDefault(require("./routes/configRoutes"));
 const securityRoutes_1 = __importDefault(require("./routes/securityRoutes"));
 const waRoutes_1 = __importDefault(require("./routes/waRoutes"));
+const communityRoutes_1 = __importDefault(require("./routes/communityRoutes"));
 const path_1 = __importDefault(require("path"));
 const saasJobs_1 = require("./cron/saasJobs");
 const startupLogs_1 = require("./utils/startupLogs");
@@ -85,6 +86,7 @@ app.use('/api/saas', saasRoutes_1.default);
 app.use('/api/server', monitorRoutes_1.default);
 app.use('/api/security', securityRoutes_1.default);
 app.use('/api/wa', waRoutes_1.default);
+app.use('/api/community', communityRoutes_1.default);
 // Endpoint sederhana untuk testing (Sekarang dilayani oleh public/index.html)
 // app.get('/', (req, res) => {
 //   res.send('API Jimpitan Backend berjalan normal.');
@@ -106,9 +108,70 @@ app.listen(port, async () => {
     await (0, database_1.connectDB)();
     // Pastikan data SUPER_ADMIN selalu sinkron antara tabel users dan roles
     await ensureSuperAdmin();
+    // Pastikan menu Fase 1 (Pengumuman RT & Kontak Darurat) terdaftar di tabel menus & default permission desa
+    await ensurePhase1Menus();
     // Jalankan Cron Jobs untuk SaaS
     (0, saasJobs_1.initSaasCronJobs)();
 });
+async function ensurePhase1Menus() {
+    const phase1Menus = [
+        {
+            id: 'announcements',
+            label: 'Pengumuman RT',
+            icon: 'campaign',
+            order: 4,
+            position: 'grid',
+            isCore: false,
+            isActive: true,
+            description: 'Pengumuman resmi dan agenda kegiatan RT/RW',
+        },
+        {
+            id: 'emergency',
+            label: 'Kontak Darurat',
+            icon: 'health_and_safety',
+            order: 5,
+            position: 'grid',
+            isCore: false,
+            isActive: true,
+            description: 'Daftar nomor penting lingkungan dan tombol lapor darurat',
+        },
+    ];
+    try {
+        for (const m of phase1Menus) {
+            await models_1.Menu.findOrCreate({
+                where: { id: m.id },
+                defaults: m,
+            });
+        }
+        // Backfill permission default untuk desa lama yang belum memiliki kunci menu baru di config.menuPermissions
+        const villages = await models_1.Village.findAll();
+        for (const v of villages) {
+            const rawCfg = v.getDataValue('config');
+            const cfg = rawCfg && typeof rawCfg === 'object' ? JSON.parse(JSON.stringify(rawCfg)) : {};
+            const mp = cfg.menuPermissions && typeof cfg.menuPermissions === 'object' ? cfg.menuPermissions : {};
+            let changed = false;
+            for (const m of phase1Menus) {
+                if (!mp[m.id]) {
+                    mp[m.id] = {
+                        SUPER_ADMIN: { view: true, create: true, edit: true, delete: true },
+                        ADMIN_DESA: { view: true, create: true, edit: true, delete: true },
+                        WARGA: { view: true, create: false, edit: false, delete: false },
+                    };
+                    changed = true;
+                }
+            }
+            if (changed) {
+                cfg.menuPermissions = mp;
+                await v.update({ config: cfg });
+            }
+        }
+        (0, startupLogs_1.addStartupLog)('✅ Menu Fase 1 (Pengumuman RT & Kontak Darurat) siap digunakan.');
+    }
+    catch (error) {
+        (0, startupLogs_1.addStartupLog)(`⚠️ Gagal inisialisasi menu Fase 1: ${error.message}`);
+        console.error('ensurePhase1Menus error:', error);
+    }
+}
 /**
  * Memastikan data Super Admin resmi (appsbeem@gmail.com) ada dan sinkron
  * di tabel users dan roles. Dipanggil setiap kali server start.

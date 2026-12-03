@@ -46,11 +46,12 @@ export const getVillageById = async (req: Request, res: Response): Promise<void>
 
 const generateDefaultVillageConfig = async (existingConfig?: any) => {
   const forbiddenForAdminDesa = ['villages', 'menu_master'];
-  const wargaMenus = ['scan', 'history', 'chat', 'home', 'profile', 'inventory', 'settings', 'help', 'about'];
+  const wargaMenus = ['scan', 'history', 'chat', 'home', 'profile', 'inventory', 'announcements', 'emergency', 'settings', 'help', 'about'];
   
   const standardMenuIds = [
     'scan', 'history', 'report', 'chat', 'villages', 'menus', 'menu_master',
     'home', 'profile', 'users', 'manage_roles', 'jadwal', 'tariffs', 'inventory',
+    'announcements', 'emergency',
     'iuran', 'journals', 'slides', 'exemptions', 'settings', 'help', 'about',
     'scan_manual', 'setor_jimpitan'
   ];
@@ -1489,12 +1490,38 @@ export const linkUserAccount = async (req: Request, res: Response): Promise<void
 
 
 // Menus
+const isVersionAtLeast = (ver: string, minVer: string): boolean => {
+  const a = ver.split('.').map((n) => parseInt(n, 10) || 0);
+  const b = minVer.split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    const va = a[i] || 0;
+    const vb = b[i] || 0;
+    if (va > vb) return true;
+    if (va < vb) return false;
+  }
+  return true;
+};
+
 export const getMenus = async (req: Request, res: Response): Promise<void> => {
   try {
     const menus = await Menu.findAll({
       order: [['order', 'ASC']]
     });
-    res.json({ success: true, data: menus });
+
+    // Menu Fase 1 (Pengumuman RT & Kontak Darurat) hanya dikirim ke APK >= 1.11.0
+    // atau Dashboard Admin (yang menyertakan header Authorization / ?includeAll=1),
+    // agar APK versi lama (1.10.4 / 1.10.5) tidak menampilkan ikon menu yang belum didukung.
+    const v111MenuIds = new Set(['announcements', 'emergency']);
+    const includeAll = String(req.query.includeAll || '') === '1';
+    const hasAuthHeader = Boolean(req.headers.authorization && req.headers.authorization.startsWith('Bearer '));
+    const appVer = String(req.query.v || req.query.appVersion || '').trim();
+    const supportsV111 = includeAll || hasAuthHeader || (appVer !== '' && isVersionAtLeast(appVer, '1.11.0'));
+
+    const filtered = supportsV111
+      ? menus
+      : menus.filter((m: any) => !v111MenuIds.has(String(m.getDataValue('id') || '')));
+
+    res.json({ success: true, data: filtered });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }

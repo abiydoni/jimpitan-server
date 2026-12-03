@@ -452,5 +452,63 @@ ActivityLog.init({
 Village.hasMany(ActivityLog, { foreignKey: 'villageId', constraints: false });
 ActivityLog.belongsTo(Village, { foreignKey: 'villageId', constraints: false });
 
+// ---------------------------
+// 13. Model Announcement (Pengumuman & Agenda RT)
+// ---------------------------
+export class Announcement extends Model {
+  declare id: string;
+  declare villageId: string;
+  declare title: string;
+  declare content: string;
+  declare category: string;
+  declare eventDate: string | null;
+  declare eventLocation: string | null;
+  declare isPinned: boolean;
+  declare createdByUid: string | null;
+  declare createdByName: string | null;
+}
+Announcement.init({
+  id: { type: DataTypes.STRING(128), primaryKey: true, defaultValue: DataTypes.UUIDV4 },
+  villageId: { type: DataTypes.STRING(128), allowNull: false },
+  title: { type: DataTypes.STRING(255), allowNull: false },
+  content: { type: DataTypes.TEXT, allowNull: false },
+  category: { type: DataTypes.STRING(50), defaultValue: 'UMUM' },
+  eventDate: { type: DataTypes.STRING(100), allowNull: true },
+  eventLocation: { type: DataTypes.STRING(255), allowNull: true },
+  isPinned: { type: DataTypes.BOOLEAN, defaultValue: false },
+  createdByUid: { type: DataTypes.STRING(128), allowNull: true },
+  createdByName: { type: DataTypes.STRING(255), allowNull: true },
+}, { sequelize, modelName: 'announcement', tableName: 'announcements', timestamps: true });
+
+Village.hasMany(Announcement, { foreignKey: 'villageId', constraints: false });
+Announcement.belongsTo(Village, { foreignKey: 'villageId', constraints: false });
+
+// ---------------------------
+// 14. Model EmergencyContact (Kontak Penting & Darurat RT)
+// ---------------------------
+export class EmergencyContact extends Model {
+  declare id: string;
+  declare villageId: string;
+  declare name: string;
+  declare roleLabel: string | null;
+  declare phone: string;
+  declare category: string;
+  declare notes: string | null;
+  declare sortOrder: number;
+}
+EmergencyContact.init({
+  id: { type: DataTypes.STRING(128), primaryKey: true, defaultValue: DataTypes.UUIDV4 },
+  villageId: { type: DataTypes.STRING(128), allowNull: false },
+  name: { type: DataTypes.STRING(255), allowNull: false },
+  roleLabel: { type: DataTypes.STRING(100), allowNull: true },
+  phone: { type: DataTypes.STRING(50), allowNull: false },
+  category: { type: DataTypes.STRING(50), defaultValue: 'RT' },
+  notes: { type: DataTypes.STRING(255), allowNull: true },
+  sortOrder: { type: DataTypes.INTEGER, defaultValue: 0 },
+}, { sequelize, modelName: 'emergencyContact', tableName: 'emergency_contacts', timestamps: true });
+
+Village.hasMany(EmergencyContact, { foreignKey: 'villageId', constraints: false });
+EmergencyContact.belongsTo(Village, { foreignKey: 'villageId', constraints: false });
+
 export { sequelize };
 

@@ -18,10 +18,11 @@ import monitorRoutes from './routes/monitorRoutes';
 import configRoutes from './routes/configRoutes';
 import securityRoutes from './routes/securityRoutes';
 import waRoutes from './routes/waRoutes';
+import communityRoutes from './routes/communityRoutes';
 import path from 'path';
 import { initSaasCronJobs } from './cron/saasJobs';
 import { addStartupLog } from './utils/startupLogs';
-import { User, Role } from './models';
+import { User, Role, Menu, Village } from './models';
 import { verifyFirebaseToken, requireSuperAdmin } from './middlewares/authMiddleware';
 
 // Inisialisasi model-model agar di-load oleh Sequelize
@@ -90,6 +91,7 @@ app.use('/api/saas', saasRoutes);
 app.use('/api/server', monitorRoutes);
 app.use('/api/security', securityRoutes);
 app.use('/api/wa', waRoutes);
+app.use('/api/community', communityRoutes);
 
 // Endpoint sederhana untuk testing (Sekarang dilayani oleh public/index.html)
 // app.get('/', (req, res) => {
@@ -115,10 +117,76 @@ app.listen(port, async () => {
 
   // Pastikan data SUPER_ADMIN selalu sinkron antara tabel users dan roles
   await ensureSuperAdmin();
+
+  // Pastikan menu Fase 1 (Pengumuman RT & Kontak Darurat) terdaftar di tabel menus & default permission desa
+  await ensurePhase1Menus();
   
   // Jalankan Cron Jobs untuk SaaS
   initSaasCronJobs();
 });
+
+async function ensurePhase1Menus() {
+  const phase1Menus = [
+    {
+      id: 'announcements',
+      label: 'Pengumuman RT',
+      icon: 'campaign',
+      order: 4,
+      position: 'grid',
+      isCore: false,
+      isActive: true,
+      description: 'Pengumuman resmi dan agenda kegiatan RT/RW',
+    },
+    {
+      id: 'emergency',
+      label: 'Kontak Darurat',
+      icon: 'health_and_safety',
+      order: 5,
+      position: 'grid',
+      isCore: false,
+      isActive: true,
+      description: 'Daftar nomor penting lingkungan dan tombol lapor darurat',
+    },
+  ];
+
+  try {
+    for (const m of phase1Menus) {
+      await Menu.findOrCreate({
+        where: { id: m.id },
+        defaults: m,
+      });
+    }
+
+    // Backfill permission default untuk desa lama yang belum memiliki kunci menu baru di config.menuPermissions
+    const villages = await Village.findAll();
+    for (const v of villages) {
+      const rawCfg = v.getDataValue('config');
+      const cfg = rawCfg && typeof rawCfg === 'object' ? JSON.parse(JSON.stringify(rawCfg)) : {};
+      const mp = cfg.menuPermissions && typeof cfg.menuPermissions === 'object' ? cfg.menuPermissions : {};
+      let changed = false;
+
+      for (const m of phase1Menus) {
+        if (!mp[m.id]) {
+          mp[m.id] = {
+            SUPER_ADMIN: { view: true, create: true, edit: true, delete: true },
+            ADMIN_DESA: { view: true, create: true, edit: true, delete: true },
+            WARGA: { view: true, create: false, edit: false, delete: false },
+          };
+          changed = true;
+        }
+      }
+
+      if (changed) {
+        cfg.menuPermissions = mp;
+        await v.update({ config: cfg });
+      }
+    }
+    addStartupLog('✅ Menu Fase 1 (Pengumuman RT & Kontak Darurat) siap digunakan.');
+  } catch (error: any) {
+    addStartupLog(`⚠️ Gagal inisialisasi menu Fase 1: ${error.message}`);
+    console.error('ensurePhase1Menus error:', error);
+  }
+}
 
 
 /**
