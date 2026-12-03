@@ -14,7 +14,7 @@ var __exportStar = (this && this.__exportStar) || function(m, exports) {
     for (var p in m) if (p !== "default" && !Object.prototype.hasOwnProperty.call(exports, p)) __createBinding(exports, m, p);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.sequelize = exports.EmergencyContact = exports.Announcement = exports.ActivityLog = exports.WaBlastHistory = exports.SystemSetting = exports.JimpitanHistory = exports.DuesJournal = exports.InventoryLoan = exports.InventoryItem = exports.Exemption = exports.Tariff = exports.Schedule = exports.Slide = exports.GroupReadState = exports.ChatMessage = exports.Menu = exports.UserRole = exports.Role = exports.User = exports.Village = void 0;
+exports.sequelize = exports.ScheduleSwap = exports.LetterRequest = exports.CitizenReport = exports.EmergencyContact = exports.Announcement = exports.ActivityLog = exports.WaBlastHistory = exports.SystemSetting = exports.JimpitanHistory = exports.DuesJournal = exports.InventoryLoan = exports.InventoryItem = exports.Exemption = exports.Tariff = exports.Schedule = exports.Slide = exports.GroupReadState = exports.ChatMessage = exports.Menu = exports.UserRole = exports.Role = exports.User = exports.Village = void 0;
 const sequelize_1 = require("sequelize");
 const database_1 = require("../config/database");
 Object.defineProperty(exports, "sequelize", { enumerable: true, get: function () { return database_1.sequelize; } });
@@ -428,3 +428,79 @@ EmergencyContact.init({
 }, { sequelize: database_1.sequelize, modelName: 'emergencyContact', tableName: 'emergency_contacts', timestamps: true });
 Village.hasMany(EmergencyContact, { foreignKey: 'villageId', constraints: false });
 EmergencyContact.belongsTo(Village, { foreignKey: 'villageId', constraints: false });
+// ---------------------------
+// 15. Model CitizenReport (Lapor Warga / Pengaduan & Aspirasi)
+// ---------------------------
+class CitizenReport extends sequelize_1.Model {
+}
+exports.CitizenReport = CitizenReport;
+CitizenReport.init({
+    id: { type: sequelize_1.DataTypes.STRING(128), primaryKey: true, defaultValue: sequelize_1.DataTypes.UUIDV4 },
+    villageId: { type: sequelize_1.DataTypes.STRING(128), allowNull: false },
+    reporterUid: { type: sequelize_1.DataTypes.STRING(128), allowNull: false },
+    reporterName: { type: sequelize_1.DataTypes.STRING(255), allowNull: false },
+    reporterAddress: { type: sequelize_1.DataTypes.STRING(255), allowNull: true },
+    category: { type: sequelize_1.DataTypes.STRING(50), defaultValue: 'FASILITAS' },
+    title: { type: sequelize_1.DataTypes.STRING(255), allowNull: false },
+    description: { type: sequelize_1.DataTypes.TEXT, allowNull: false },
+    location: { type: sequelize_1.DataTypes.STRING(255), allowNull: true },
+    photoBase64: { type: sequelize_1.DataTypes.TEXT('long'), allowNull: true },
+    status: { type: sequelize_1.DataTypes.STRING(30), defaultValue: 'MENUNGGU' },
+    adminResponse: { type: sequelize_1.DataTypes.TEXT, allowNull: true },
+    handledByName: { type: sequelize_1.DataTypes.STRING(255), allowNull: true },
+    handledAt: { type: sequelize_1.DataTypes.DATE, allowNull: true },
+}, { sequelize: database_1.sequelize, modelName: 'citizenReport', tableName: 'citizen_reports', timestamps: true });
+Village.hasMany(CitizenReport, { foreignKey: 'villageId', constraints: false });
+CitizenReport.belongsTo(Village, { foreignKey: 'villageId', constraints: false });
+// ---------------------------
+// 16. Model LetterRequest (Pengajuan Surat Pengantar RT Online)
+// ---------------------------
+class LetterRequest extends sequelize_1.Model {
+}
+exports.LetterRequest = LetterRequest;
+LetterRequest.init({
+    id: { type: sequelize_1.DataTypes.STRING(128), primaryKey: true, defaultValue: sequelize_1.DataTypes.UUIDV4 },
+    villageId: { type: sequelize_1.DataTypes.STRING(128), allowNull: false },
+    letterNumber: { type: sequelize_1.DataTypes.STRING(100), allowNull: true },
+    requesterUid: { type: sequelize_1.DataTypes.STRING(128), allowNull: false },
+    requesterName: { type: sequelize_1.DataTypes.STRING(255), allowNull: false },
+    nik: { type: sequelize_1.DataTypes.STRING(50), allowNull: true },
+    noKK: { type: sequelize_1.DataTypes.STRING(50), allowNull: true },
+    jenisKelamin: { type: sequelize_1.DataTypes.STRING(30), allowNull: true },
+    tempatTanggalLahir: { type: sequelize_1.DataTypes.STRING(150), allowNull: true },
+    agama: { type: sequelize_1.DataTypes.STRING(50), allowNull: true },
+    pekerjaan: { type: sequelize_1.DataTypes.STRING(100), allowNull: true },
+    alamat: { type: sequelize_1.DataTypes.TEXT, allowNull: true },
+    letterType: { type: sequelize_1.DataTypes.STRING(100), allowNull: false },
+    purpose: { type: sequelize_1.DataTypes.TEXT, allowNull: false },
+    notes: { type: sequelize_1.DataTypes.TEXT, allowNull: true },
+    status: { type: sequelize_1.DataTypes.STRING(30), defaultValue: 'MENUNGGU' },
+    adminNotes: { type: sequelize_1.DataTypes.TEXT, allowNull: true },
+    approvedByName: { type: sequelize_1.DataTypes.STRING(255), allowNull: true },
+    approvedAt: { type: sequelize_1.DataTypes.DATE, allowNull: true },
+}, { sequelize: database_1.sequelize, modelName: 'letterRequest', tableName: 'letter_requests', timestamps: true });
+Village.hasMany(LetterRequest, { foreignKey: 'villageId', constraints: false });
+LetterRequest.belongsTo(Village, { foreignKey: 'villageId', constraints: false });
+// ---------------------------
+// 17. Model ScheduleSwap (Izin / Tukar Jadwal Ronda)
+// ---------------------------
+class ScheduleSwap extends sequelize_1.Model {
+}
+exports.ScheduleSwap = ScheduleSwap;
+ScheduleSwap.init({
+    id: { type: sequelize_1.DataTypes.STRING(128), primaryKey: true, defaultValue: sequelize_1.DataTypes.UUIDV4 },
+    villageId: { type: sequelize_1.DataTypes.STRING(128), allowNull: false },
+    requesterUid: { type: sequelize_1.DataTypes.STRING(128), allowNull: false },
+    requesterName: { type: sequelize_1.DataTypes.STRING(255), allowNull: false },
+    type: { type: sequelize_1.DataTypes.STRING(30), defaultValue: 'IZIN' },
+    dutyDate: { type: sequelize_1.DataTypes.STRING(30), allowNull: false },
+    shiftDay: { type: sequelize_1.DataTypes.STRING(30), allowNull: false },
+    replacementUid: { type: sequelize_1.DataTypes.STRING(128), allowNull: true },
+    replacementName: { type: sequelize_1.DataTypes.STRING(255), allowNull: true },
+    reason: { type: sequelize_1.DataTypes.TEXT, allowNull: false },
+    status: { type: sequelize_1.DataTypes.STRING(30), defaultValue: 'MENUNGGU' },
+    adminNotes: { type: sequelize_1.DataTypes.TEXT, allowNull: true },
+    handledByName: { type: sequelize_1.DataTypes.STRING(255), allowNull: true },
+}, { sequelize: database_1.sequelize, modelName: 'scheduleSwap', tableName: 'schedule_swaps', timestamps: true });
+Village.hasMany(ScheduleSwap, { foreignKey: 'villageId', constraints: false });
+ScheduleSwap.belongsTo(Village, { foreignKey: 'villageId', constraints: false });

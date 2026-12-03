@@ -510,5 +510,130 @@ EmergencyContact.init({
 Village.hasMany(EmergencyContact, { foreignKey: 'villageId', constraints: false });
 EmergencyContact.belongsTo(Village, { foreignKey: 'villageId', constraints: false });
 
+// ---------------------------
+// 15. Model CitizenReport (Lapor Warga / Pengaduan & Aspirasi)
+// ---------------------------
+export class CitizenReport extends Model {
+  declare id: string;
+  declare villageId: string;
+  declare reporterUid: string;
+  declare reporterName: string;
+  declare reporterAddress: string | null;
+  declare category: string;
+  declare title: string;
+  declare description: string;
+  declare location: string | null;
+  declare photoBase64: string | null;
+  declare status: string;
+  declare adminResponse: string | null;
+  declare handledByName: string | null;
+  declare handledAt: Date | null;
+}
+CitizenReport.init({
+  id: { type: DataTypes.STRING(128), primaryKey: true, defaultValue: DataTypes.UUIDV4 },
+  villageId: { type: DataTypes.STRING(128), allowNull: false },
+  reporterUid: { type: DataTypes.STRING(128), allowNull: false },
+  reporterName: { type: DataTypes.STRING(255), allowNull: false },
+  reporterAddress: { type: DataTypes.STRING(255), allowNull: true },
+  category: { type: DataTypes.STRING(50), defaultValue: 'FASILITAS' },
+  title: { type: DataTypes.STRING(255), allowNull: false },
+  description: { type: DataTypes.TEXT, allowNull: false },
+  location: { type: DataTypes.STRING(255), allowNull: true },
+  photoBase64: { type: DataTypes.TEXT('long'), allowNull: true },
+  status: { type: DataTypes.STRING(30), defaultValue: 'MENUNGGU' },
+  adminResponse: { type: DataTypes.TEXT, allowNull: true },
+  handledByName: { type: DataTypes.STRING(255), allowNull: true },
+  handledAt: { type: DataTypes.DATE, allowNull: true },
+}, { sequelize, modelName: 'citizenReport', tableName: 'citizen_reports', timestamps: true });
+
+Village.hasMany(CitizenReport, { foreignKey: 'villageId', constraints: false });
+CitizenReport.belongsTo(Village, { foreignKey: 'villageId', constraints: false });
+
+// ---------------------------
+// 16. Model LetterRequest (Pengajuan Surat Pengantar RT Online)
+// ---------------------------
+export class LetterRequest extends Model {
+  declare id: string;
+  declare villageId: string;
+  declare letterNumber: string | null;
+  declare requesterUid: string;
+  declare requesterName: string;
+  declare nik: string | null;
+  declare noKK: string | null;
+  declare jenisKelamin: string | null;
+  declare tempatTanggalLahir: string | null;
+  declare agama: string | null;
+  declare pekerjaan: string | null;
+  declare alamat: string | null;
+  declare letterType: string;
+  declare purpose: string;
+  declare notes: string | null;
+  declare status: string;
+  declare adminNotes: string | null;
+  declare approvedByName: string | null;
+  declare approvedAt: Date | null;
+}
+LetterRequest.init({
+  id: { type: DataTypes.STRING(128), primaryKey: true, defaultValue: DataTypes.UUIDV4 },
+  villageId: { type: DataTypes.STRING(128), allowNull: false },
+  letterNumber: { type: DataTypes.STRING(100), allowNull: true },
+  requesterUid: { type: DataTypes.STRING(128), allowNull: false },
+  requesterName: { type: DataTypes.STRING(255), allowNull: false },
+  nik: { type: DataTypes.STRING(50), allowNull: true },
+  noKK: { type: DataTypes.STRING(50), allowNull: true },
+  jenisKelamin: { type: DataTypes.STRING(30), allowNull: true },
+  tempatTanggalLahir: { type: DataTypes.STRING(150), allowNull: true },
+  agama: { type: DataTypes.STRING(50), allowNull: true },
+  pekerjaan: { type: DataTypes.STRING(100), allowNull: true },
+  alamat: { type: DataTypes.TEXT, allowNull: true },
+  letterType: { type: DataTypes.STRING(100), allowNull: false },
+  purpose: { type: DataTypes.TEXT, allowNull: false },
+  notes: { type: DataTypes.TEXT, allowNull: true },
+  status: { type: DataTypes.STRING(30), defaultValue: 'MENUNGGU' },
+  adminNotes: { type: DataTypes.TEXT, allowNull: true },
+  approvedByName: { type: DataTypes.STRING(255), allowNull: true },
+  approvedAt: { type: DataTypes.DATE, allowNull: true },
+}, { sequelize, modelName: 'letterRequest', tableName: 'letter_requests', timestamps: true });
+
+Village.hasMany(LetterRequest, { foreignKey: 'villageId', constraints: false });
+LetterRequest.belongsTo(Village, { foreignKey: 'villageId', constraints: false });
+
+// ---------------------------
+// 17. Model ScheduleSwap (Izin / Tukar Jadwal Ronda)
+// ---------------------------
+export class ScheduleSwap extends Model {
+  declare id: string;
+  declare villageId: string;
+  declare requesterUid: string;
+  declare requesterName: string;
+  declare type: string;
+  declare dutyDate: string;
+  declare shiftDay: string;
+  declare replacementUid: string | null;
+  declare replacementName: string | null;
+  declare reason: string;
+  declare status: string;
+  declare adminNotes: string | null;
+  declare handledByName: string | null;
+}
+ScheduleSwap.init({
+  id: { type: DataTypes.STRING(128), primaryKey: true, defaultValue: DataTypes.UUIDV4 },
+  villageId: { type: DataTypes.STRING(128), allowNull: false },
+  requesterUid: { type: DataTypes.STRING(128), allowNull: false },
+  requesterName: { type: DataTypes.STRING(255), allowNull: false },
+  type: { type: DataTypes.STRING(30), defaultValue: 'IZIN' },
+  dutyDate: { type: DataTypes.STRING(30), allowNull: false },
+  shiftDay: { type: DataTypes.STRING(30), allowNull: false },
+  replacementUid: { type: DataTypes.STRING(128), allowNull: true },
+  replacementName: { type: DataTypes.STRING(255), allowNull: true },
+  reason: { type: DataTypes.TEXT, allowNull: false },
+  status: { type: DataTypes.STRING(30), defaultValue: 'MENUNGGU' },
+  adminNotes: { type: DataTypes.TEXT, allowNull: true },
+  handledByName: { type: DataTypes.STRING(255), allowNull: true },
+}, { sequelize, modelName: 'scheduleSwap', tableName: 'schedule_swaps', timestamps: true });
+
+Village.hasMany(ScheduleSwap, { foreignKey: 'villageId', constraints: false });
+ScheduleSwap.belongsTo(Village, { foreignKey: 'villageId', constraints: false });
+
 export { sequelize };
 

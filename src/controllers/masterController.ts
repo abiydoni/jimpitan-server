@@ -46,12 +46,12 @@ export const getVillageById = async (req: Request, res: Response): Promise<void>
 
 const generateDefaultVillageConfig = async (existingConfig?: any) => {
   const forbiddenForAdminDesa = ['villages', 'menu_master'];
-  const wargaMenus = ['scan', 'history', 'chat', 'home', 'profile', 'inventory', 'announcements', 'emergency', 'settings', 'help', 'about'];
+  const wargaMenus = ['scan', 'history', 'chat', 'home', 'profile', 'inventory', 'announcements', 'emergency', 'citizen_services', 'settings', 'help', 'about'];
   
   const standardMenuIds = [
     'scan', 'history', 'report', 'chat', 'villages', 'menus', 'menu_master',
     'home', 'profile', 'users', 'manage_roles', 'jadwal', 'tariffs', 'inventory',
-    'announcements', 'emergency',
+    'announcements', 'emergency', 'citizen_services',
     'iuran', 'journals', 'slides', 'exemptions', 'settings', 'help', 'about',
     'scan_manual', 'setor_jimpitan'
   ];
@@ -1508,10 +1508,10 @@ export const getMenus = async (req: Request, res: Response): Promise<void> => {
       order: [['order', 'ASC']]
     });
 
-    // Menu Fase 1 (Pengumuman RT & Kontak Darurat) hanya dikirim ke APK >= 1.11.0
+    // Menu Fase 1 & 2 (Pengumuman RT, Kontak Darurat, Layanan Warga) hanya dikirim ke APK >= 1.11.0
     // atau Dashboard Admin (yang menyertakan header Authorization / ?includeAll=1),
     // agar APK versi lama (1.10.4 / 1.10.5) tidak menampilkan ikon menu yang belum didukung.
-    const v111MenuIds = new Set(['announcements', 'emergency']);
+    const v111MenuIds = new Set(['announcements', 'emergency', 'citizen_services']);
     const includeAll = String(req.query.includeAll || '') === '1';
     const hasAuthHeader = Boolean(req.headers.authorization && req.headers.authorization.startsWith('Bearer '));
     const appVer = String(req.query.v || req.query.appVersion || '').trim();

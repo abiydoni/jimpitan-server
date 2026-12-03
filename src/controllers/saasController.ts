@@ -4,7 +4,7 @@ import {
   Village, SubscriptionPlan, VillageSubscription, Invoice, User, SystemSetting,
   Role, Menu, Slide, Schedule, Tariff, Exemption, InventoryItem, InventoryLoan,
   DuesJournal, JimpitanHistory, ChatMessage, GroupReadState, WaBlastHistory,
-  ActivityLog, Announcement, EmergencyContact, sequelize
+  ActivityLog, Announcement, EmergencyContact, CitizenReport, LetterRequest, ScheduleSwap, sequelize
 } from '../models';
 import { Op } from 'sequelize';
 import { addJakartaDays, addJakartaMonths } from '../utils/jakartaTime';
@@ -889,10 +889,13 @@ async function purgeVillageAllTables(villageId: string): Promise<{ villageName: 
       // 7. Schedules
       await Schedule.destroy({ where: { villageId }, transaction: t });
 
-      // 8. Slides, Announcements & Emergency Contacts
+      // 8. Slides, Announcements, Emergency Contacts, Citizen Reports & Letter Requests
       await Slide.destroy({ where: { villageId }, transaction: t });
       await Announcement.destroy({ where: { villageId }, transaction: t });
       await EmergencyContact.destroy({ where: { villageId }, transaction: t });
+      await CitizenReport.destroy({ where: { villageId }, transaction: t });
+      await LetterRequest.destroy({ where: { villageId }, transaction: t });
+      await ScheduleSwap.destroy({ where: { villageId }, transaction: t });
 
       // 9. Menus
       await Menu.destroy({ where: { villageId }, transaction: t });

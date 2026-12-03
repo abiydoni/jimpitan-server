@@ -147,6 +147,16 @@ async function ensurePhase1Menus() {
       isActive: true,
       description: 'Daftar nomor penting lingkungan dan tombol lapor darurat',
     },
+    {
+      id: 'citizen_services',
+      label: 'Layanan Warga',
+      icon: 'assignment',
+      order: 6,
+      position: 'grid',
+      isCore: false,
+      isActive: true,
+      description: 'Lapor warga (pengaduan/aspirasi) dan pengajuan surat pengantar RT online',
+    },
   ];
 
   try {

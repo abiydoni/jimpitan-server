@@ -846,10 +846,13 @@ async function purgeVillageAllTables(villageId) {
             await models_1.Tariff.destroy({ where: { villageId }, transaction: t });
             // 7. Schedules
             await models_1.Schedule.destroy({ where: { villageId }, transaction: t });
-            // 8. Slides, Announcements & Emergency Contacts
+            // 8. Slides, Announcements, Emergency Contacts, Citizen Reports & Letter Requests
             await models_1.Slide.destroy({ where: { villageId }, transaction: t });
             await models_1.Announcement.destroy({ where: { villageId }, transaction: t });
             await models_1.EmergencyContact.destroy({ where: { villageId }, transaction: t });
+            await models_1.CitizenReport.destroy({ where: { villageId }, transaction: t });
+            await models_1.LetterRequest.destroy({ where: { villageId }, transaction: t });
+            await models_1.ScheduleSwap.destroy({ where: { villageId }, transaction: t });
             // 9. Menus
             await models_1.Menu.destroy({ where: { villageId }, transaction: t });
             // 10. Roles

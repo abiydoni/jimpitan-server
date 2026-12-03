@@ -1,8 +1,8 @@
 import { Request, Response } from 'express';
 import { Op } from 'sequelize';
 import { v4 as uuidv4 } from 'uuid';
-import { Announcement, EmergencyContact, ChatMessage, User } from '../models';
-import { AuthRequest } from '../middlewares/authMiddleware';
+import { Announcement, EmergencyContact, CitizenReport, LetterRequest, ScheduleSwap, ChatMessage, User, Role } from '../models';
+import { AuthRequest, isSuperAdminUser } from '../middlewares/authMiddleware';
 import { sendChatNotification } from '../services/firebaseService';
 
 /**
@@ -370,6 +370,626 @@ export const sendEmergencyAlert = async (req: AuthRequest, res: Response): Promi
         uid !== 'SYSTEM' ? uid : undefined,
       );
     });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// ============================================================
+// HELPER NOTIFIKASI ADMIN DESA & WARGA SPESIFIK (FASE 2)
+// ============================================================
+
+async function isVillageAdminOrSuper(uid: string, email: string | undefined, villageId: string): Promise<boolean> {
+  if (await isSuperAdminUser(uid, email)) return true;
+  const adminRole = await Role.findOne({
+    where: {
+      userId: uid,
+      villageId,
+      name: { [Op.in]: ['ADMIN_DESA', 'KETUA_RT', 'PENGURUS', 'SEKRETARIS'] },
+    },
+  });
+  return Boolean(adminRole);
+}
+
+async function notifyVillageAdminsFcm(
+  villageId: string,
+  title: string,
+  body: string,
+  excludeUid?: string,
+): Promise<void> {
+  try {
+    const adminRoles = await Role.findAll({
+      where: {
+        villageId,
+        name: { [Op.in]: ['ADMIN_DESA', 'KETUA_RT', 'PENGURUS', 'SEKRETARIS'] },
+      },
+      attributes: ['userId'],
+    });
+    const uids = Array.from(
+      new Set(
+        adminRoles
+          .map((r: any) => String(r.getDataValue('userId') || '').trim())
+          .filter((id) => id !== '' && id !== excludeUid),
+      ),
+    );
+    if (uids.length === 0) return;
+
+    const admins = await User.findAll({
+      where: {
+        uid: { [Op.in]: uids },
+        fcmToken: { [Op.and]: [{ [Op.ne]: null }, { [Op.ne]: '' }] },
+      },
+      attributes: ['fcmToken'],
+    });
+    const tokens = Array.from(
+      new Set(
+        admins
+          .map((u: any) => String(u.getDataValue('fcmToken') || '').trim())
+          .filter(Boolean),
+      ),
+    );
+    const roomId = `GROUP_${villageId}`;
+    await Promise.allSettled(
+      tokens.map((tok) => sendChatNotification(tok, title, body, villageId, roomId, 'SYSTEM')),
+    );
+  } catch (err) {
+    console.error('notifyVillageAdminsFcm error:', err);
+  }
+}
+
+async function notifyUserFcm(
+  targetUid: string,
+  villageId: string,
+  title: string,
+  body: string,
+): Promise<void> {
+  try {
+    if (!targetUid) return;
+    const u = await User.findByPk(targetUid, { attributes: ['fcmToken'] });
+    const tok = String(u?.getDataValue('fcmToken') || '').trim();
+    if (!tok) return;
+    await sendChatNotification(tok, title, body, villageId, `GROUP_${villageId}`, 'SYSTEM');
+  } catch (err) {
+    console.error('notifyUserFcm error:', err);
+  }
+}
+
+function toRomanMonth(month1Based: number): string {
+  const romans = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
+  return romans[month1Based - 1] || 'I';
+}
+
+// ============================================================
+// LAPOR WARGA / PENGADUAN & ASPIRASI (Citizen Reports)
+// ============================================================
+
+export const getCitizenReports = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const villageId = String(req.params.villageId || '').trim();
+    if (!villageId) {
+      res.status(400).json({ success: false, message: 'villageId wajib diisi' });
+      return;
+    }
+
+    const items = await CitizenReport.findAll({
+      where: { villageId },
+      order: [['createdAt', 'DESC']],
+    });
+    res.json({ success: true, data: items });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const createCitizenReport = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const villageId = String(req.params.villageId || '').trim();
+    const { category, title, description, location, photoBase64, reporterName, reporterAddress } = req.body;
+
+    if (!villageId || !title || !description) {
+      res.status(400).json({ success: false, message: 'Judul dan uraian laporan wajib diisi' });
+      return;
+    }
+
+    const uid = req.firebaseUser?.uid || 'UNKNOWN';
+    let finalName = String(reporterName || '').trim();
+    let finalAddress = String(reporterAddress || '').trim();
+
+    if (uid !== 'UNKNOWN' && (!finalName || !finalAddress)) {
+      const user = await User.findByPk(uid);
+      if (user) {
+        if (!finalName) finalName = String(user.getDataValue('name') || 'Warga');
+        if (!finalAddress) finalAddress = String(user.getDataValue('alamat') || '');
+      }
+    }
+
+    const item = await CitizenReport.create({
+      id: `rep_${uuidv4()}`,
+      villageId,
+      reporterUid: uid,
+      reporterName: finalName || 'Warga',
+      reporterAddress: finalAddress || null,
+      category: String(category || 'FASILITAS').trim().toUpperCase(),
+      title: String(title).trim(),
+      description: String(description).trim(),
+      location: location ? String(location).trim() : null,
+      photoBase64: photoBase64 ? String(photoBase64) : null,
+      status: 'MENUNGGU',
+    });
+
+    res.status(201).json({ success: true, data: item });
+
+    process.nextTick(async () => {
+      await notifyVillageAdminsFcm(
+        villageId,
+        `📝 Laporan Warga Baru: ${String(title).trim()}`,
+        `${finalName || 'Warga'}: ${String(description).trim().slice(0, 90)}`,
+        uid,
+      );
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const updateCitizenReportStatus = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const item = await CitizenReport.findByPk(id);
+    if (!item) {
+      res.status(404).json({ success: false, message: 'Laporan warga tidak ditemukan' });
+      return;
+    }
+
+    const { status, adminResponse, handledByName } = req.body;
+    const nextStatus = status ? String(status).trim().toUpperCase() : item.getDataValue('status');
+    const allowedStatuses = ['MENUNGGU', 'DIPROSES', 'SELESAI', 'DITOLAK'];
+    if (!allowedStatuses.includes(nextStatus)) {
+      res.status(400).json({ success: false, message: 'Status laporan tidak valid' });
+      return;
+    }
+
+    await item.update({
+      status: nextStatus,
+      ...(adminResponse !== undefined ? { adminResponse: adminResponse ? String(adminResponse).trim() : null } : {}),
+      handledByName: handledByName ? String(handledByName).trim() : 'Pengurus RT',
+      handledAt: new Date(),
+    });
+
+    res.json({ success: true, data: item });
+
+    const reporterUid = String(item.getDataValue('reporterUid') || '');
+    const villageId = String(item.getDataValue('villageId') || '');
+    const title = String(item.getDataValue('title') || 'Laporan Anda');
+    if (reporterUid && reporterUid !== req.firebaseUser?.uid) {
+      process.nextTick(async () => {
+        const respNote = adminResponse ? ` — ${String(adminResponse).trim()}` : '';
+        await notifyUserFcm(
+          reporterUid,
+          villageId,
+          `📋 Status Laporan: ${nextStatus}`,
+          `"${title}" kini berstatus ${nextStatus}${respNote}`,
+        );
+      });
+    }
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const deleteCitizenReport = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const item = await CitizenReport.findByPk(id);
+    if (!item) {
+      res.status(404).json({ success: false, message: 'Laporan tidak ditemukan' });
+      return;
+    }
+
+    const uid = req.firebaseUser?.uid || '';
+    const isOwner = uid !== '' && uid === String(item.getDataValue('reporterUid') || '');
+    const isAdmin = await isVillageAdminOrSuper(uid, req.firebaseUser?.email, String(item.getDataValue('villageId') || ''));
+
+    if (!isOwner && !isAdmin) {
+      res.status(403).json({ success: false, message: 'Tidak diizinkan menghapus laporan warga lain' });
+      return;
+    }
+
+    await item.destroy();
+    res.json({ success: true, message: 'Laporan berhasil dihapus' });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// ============================================================
+// PENGAJUAN SURAT PENGANTAR RT ONLINE (Letter Requests)
+// ============================================================
+
+export const getLetterRequests = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const villageId = String(req.params.villageId || '').trim();
+    if (!villageId) {
+      res.status(400).json({ success: false, message: 'villageId wajib diisi' });
+      return;
+    }
+
+    const uid = req.firebaseUser?.uid || '';
+    const isAdmin = await isVillageAdminOrSuper(uid, req.firebaseUser?.email, villageId);
+    const mineOnly = String(req.query.mineOnly || '') === '1';
+
+    // Demi privasi NIK/No KK, warga biasa hanya melihat pengajuan surat miliknya sendiri
+    const whereClause: any = { villageId };
+    if (!isAdmin || mineOnly) {
+      whereClause.requesterUid = uid;
+    }
+
+    const items = await LetterRequest.findAll({
+      where: whereClause,
+      order: [['createdAt', 'DESC']],
+    });
+
+    res.json({ success: true, data: items, isAdmin });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const createLetterRequest = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const villageId = String(req.params.villageId || '').trim();
+    const {
+      letterType,
+      purpose,
+      notes,
+      requesterName,
+      nik,
+      noKK,
+      jenisKelamin,
+      tempatTanggalLahir,
+      agama,
+      pekerjaan,
+      alamat,
+    } = req.body;
+
+    if (!villageId || !letterType || !purpose) {
+      res.status(400).json({ success: false, message: 'Jenis surat dan keperluan wajib diisi' });
+      return;
+    }
+
+    const uid = req.firebaseUser?.uid || 'UNKNOWN';
+    let user: any = null;
+    if (uid !== 'UNKNOWN') {
+      user = await User.findByPk(uid);
+    }
+
+    const ttlFromProfile = user
+      ? [user.getDataValue('tempatLahir'), user.getDataValue('tanggalLahir')].filter(Boolean).join(', ')
+      : '';
+
+    const finalName = String(requesterName || user?.getDataValue('name') || 'Warga').trim();
+    const cleanType = String(letterType).trim();
+    const cleanPurpose = String(purpose).trim();
+
+    const item = await LetterRequest.create({
+      id: `ltr_${uuidv4()}`,
+      villageId,
+      requesterUid: uid,
+      requesterName: finalName,
+      nik: nik ? String(nik).trim() : (user?.getDataValue('nik') || null),
+      noKK: noKK ? String(noKK).trim() : (user?.getDataValue('noKK') || null),
+      jenisKelamin: jenisKelamin ? String(jenisKelamin).trim() : (user?.getDataValue('jenisKelamin') || null),
+      tempatTanggalLahir: tempatTanggalLahir ? String(tempatTanggalLahir).trim() : (ttlFromProfile || null),
+      agama: agama ? String(agama).trim() : (user?.getDataValue('agama') || null),
+      pekerjaan: pekerjaan ? String(pekerjaan).trim() : (user?.getDataValue('pekerjaan') || null),
+      alamat: alamat ? String(alamat).trim() : (user?.getDataValue('alamat') || null),
+      letterType: cleanType,
+      purpose: cleanPurpose,
+      notes: notes ? String(notes).trim() : null,
+      status: 'MENUNGGU',
+    });
+
+    res.status(201).json({ success: true, data: item });
+
+    process.nextTick(async () => {
+      await notifyVillageAdminsFcm(
+        villageId,
+        `📄 Pengajuan Surat Baru: ${cleanType}`,
+        `${finalName} mengajukan ${cleanType} (${cleanPurpose.slice(0, 75)})`,
+        uid,
+      );
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const updateLetterRequestStatus = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const item = await LetterRequest.findByPk(id);
+    if (!item) {
+      res.status(404).json({ success: false, message: 'Pengajuan surat tidak ditemukan' });
+      return;
+    }
+
+    const villageId = String(item.getDataValue('villageId') || '');
+    const uid = req.firebaseUser?.uid || '';
+    const isAdmin = await isVillageAdminOrSuper(uid, req.firebaseUser?.email, villageId);
+    if (!isAdmin) {
+      res.status(403).json({ success: false, message: 'Hanya Pengurus/Admin RT yang dapat memproses pengajuan surat' });
+      return;
+    }
+
+    const { status, adminNotes, letterNumber, approvedByName } = req.body;
+    const nextStatus = status ? String(status).trim().toUpperCase() : item.getDataValue('status');
+    const allowedStatuses = ['MENUNGGU', 'DISETUJUI', 'DITOLAK'];
+    if (!allowedStatuses.includes(nextStatus)) {
+      res.status(400).json({ success: false, message: 'Status surat tidak valid' });
+      return;
+    }
+
+    let finalLetterNumber = letterNumber ? String(letterNumber).trim() : (item.getDataValue('letterNumber') || null);
+    if (nextStatus === 'DISETUJUI' && !finalLetterNumber) {
+      const now = new Date();
+      const year = now.getFullYear();
+      const monthRoman = toRomanMonth(now.getMonth() + 1);
+      const countApproved = await LetterRequest.count({
+        where: {
+          villageId,
+          status: 'DISETUJUI',
+          createdAt: { [Op.gte]: new Date(`${year}-01-01T00:00:00+07:00`) },
+        },
+      });
+      const seq = String(countApproved + 1).padStart(3, '0');
+      finalLetterNumber = `${seq}/SP-RT/${monthRoman}/${year}`;
+    }
+
+    let approver = approvedByName ? String(approvedByName).trim() : '';
+    if (!approver && uid) {
+      const adminUser = await User.findByPk(uid, { attributes: ['name'] });
+      approver = String(adminUser?.getDataValue('name') || 'Ketua RT');
+    }
+
+    await item.update({
+      status: nextStatus,
+      letterNumber: finalLetterNumber,
+      ...(adminNotes !== undefined ? { adminNotes: adminNotes ? String(adminNotes).trim() : null } : {}),
+      approvedByName: approver || 'Ketua RT',
+      approvedAt: new Date(),
+    });
+
+    res.json({ success: true, data: item });
+
+    const requesterUid = String(item.getDataValue('requesterUid') || '');
+    const letterType = String(item.getDataValue('letterType') || 'Surat Pengantar');
+    if (requesterUid && requesterUid !== uid) {
+      process.nextTick(async () => {
+        const msg = nextStatus === 'DISETUJUI'
+          ? `${letterType} Anda telah DISETUJUI (${finalLetterNumber}). Silakan unduh/cetak PDF di menu Layanan Warga.`
+          : `${letterType} Anda berstatus ${nextStatus}${adminNotes ? ` — ${String(adminNotes).trim()}` : ''}`;
+        await notifyUserFcm(
+          requesterUid,
+          villageId,
+          nextStatus === 'DISETUJUI' ? '✅ Surat Pengantar Disetujui' : `📄 Status Surat: ${nextStatus}`,
+          msg,
+        );
+      });
+    }
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const deleteLetterRequest = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const item = await LetterRequest.findByPk(id);
+    if (!item) {
+      res.status(404).json({ success: false, message: 'Pengajuan surat tidak ditemukan' });
+      return;
+    }
+
+    const uid = req.firebaseUser?.uid || '';
+    const isOwner = uid !== '' && uid === String(item.getDataValue('requesterUid') || '');
+    const isAdmin = await isVillageAdminOrSuper(uid, req.firebaseUser?.email, String(item.getDataValue('villageId') || ''));
+
+    if (!isOwner && !isAdmin) {
+      res.status(403).json({ success: false, message: 'Tidak diizinkan menghapus pengajuan surat warga lain' });
+      return;
+    }
+
+    await item.destroy();
+    res.json({ success: true, message: 'Pengajuan surat berhasil dihapus' });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// ============================================================
+// IZIN / TUKAR JADWAL RONDA (Schedule Swaps)
+// ============================================================
+
+export const getScheduleSwaps = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const villageId = String(req.params.villageId || '').trim();
+    if (!villageId) {
+      res.status(400).json({ success: false, message: 'villageId wajib diisi' });
+      return;
+    }
+
+    const items = await ScheduleSwap.findAll({
+      where: { villageId },
+      order: [['createdAt', 'DESC']],
+      limit: 50,
+    });
+    res.json({ success: true, data: items });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const createScheduleSwap = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const villageId = String(req.params.villageId || '').trim();
+    const { type, dutyDate, shiftDay, replacementUid, replacementName, reason, requesterName, notifyGroup } = req.body;
+
+    if (!villageId || !dutyDate || !shiftDay || !reason) {
+      res.status(400).json({ success: false, message: 'Tanggal, hari jaga, dan alasan wajib diisi' });
+      return;
+    }
+
+    const uid = req.firebaseUser?.uid || 'UNKNOWN';
+    let finalName = String(requesterName || '').trim();
+    if (!finalName && uid !== 'UNKNOWN') {
+      const u = await User.findByPk(uid, { attributes: ['name'] });
+      finalName = String(u?.getDataValue('name') || 'Warga');
+    }
+
+    const cleanType = String(type || 'IZIN').trim().toUpperCase() === 'TUKAR' ? 'TUKAR' : 'IZIN';
+    const cleanDate = String(dutyDate).trim();
+    const cleanDay = String(shiftDay).trim();
+    const cleanReason = String(reason).trim();
+    const cleanRepName = replacementName ? String(replacementName).trim() : null;
+    const cleanRepUid = replacementUid ? String(replacementUid).trim() : null;
+
+    const item = await ScheduleSwap.create({
+      id: `swp_${uuidv4()}`,
+      villageId,
+      requesterUid: uid,
+      requesterName: finalName || 'Warga',
+      type: cleanType,
+      dutyDate: cleanDate,
+      shiftDay: cleanDay,
+      replacementUid: cleanRepUid,
+      replacementName: cleanRepName,
+      reason: cleanReason,
+      status: 'MENUNGGU',
+    });
+
+    res.status(201).json({ success: true, data: item });
+
+    process.nextTick(async () => {
+      try {
+        const label = cleanType === 'TUKAR' ? 'Tukar Jadwal Ronda' : 'Izin Jaga Ronda';
+        const repInfo = cleanRepName ? ` (Pengganti: ${cleanRepName})` : '';
+
+        if (notifyGroup !== false) {
+          const roomId = `GROUP_${villageId}`;
+          const lines = [
+            `🔄 *${label.toUpperCase()}*`,
+            `━━━━━━━━━━━━━━━━━━━━`,
+            `👤 Petugas : *${finalName || 'Warga'}*`,
+            `📅 Jadwal  : ${cleanDay}, ${cleanDate}`,
+            ...(cleanRepName ? [`🤝 Pengganti: *${cleanRepName}*`] : []),
+            `📝 Alasan  : ${cleanReason}`,
+            `━━━━━━━━━━━━━━━━━━━━`,
+            `_Mohon koordinasi pengurus / regu ronda._`,
+          ];
+          await ChatMessage.create({
+            id: `msg_${uuidv4()}`,
+            villageId,
+            senderUid: uid,
+            senderName: finalName || 'Warga',
+            receiverUid: null,
+            roomId,
+            message: lines.join('\n'),
+          });
+        }
+
+        await notifyVillageAdminsFcm(
+          villageId,
+          `🔄 ${label}`,
+          `${finalName || 'Warga'} mengajukan ${label.toLowerCase()} (${cleanDay}, ${cleanDate})${repInfo}`,
+          uid,
+        );
+
+        if (cleanRepUid && cleanRepUid !== uid) {
+          await notifyUserFcm(
+            cleanRepUid,
+            villageId,
+            `🤝 Permintaan Pengganti Jaga Ronda`,
+            `${finalName || 'Warga'} menunjuk Anda sebagai pengganti ronda pada ${cleanDay}, ${cleanDate}.`,
+          );
+        }
+      } catch (err) {
+        console.error('Error notifying schedule swap:', err);
+      }
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const updateScheduleSwapStatus = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const item = await ScheduleSwap.findByPk(id);
+    if (!item) {
+      res.status(404).json({ success: false, message: 'Pengajuan izin/tukar jadwal tidak ditemukan' });
+      return;
+    }
+
+    const villageId = String(item.getDataValue('villageId') || '');
+    const uid = req.firebaseUser?.uid || '';
+    const isAdmin = await isVillageAdminOrSuper(uid, req.firebaseUser?.email, villageId);
+    if (!isAdmin) {
+      res.status(403).json({ success: false, message: 'Hanya Pengurus/Admin RT yang dapat memproses izin jadwal' });
+      return;
+    }
+
+    const { status, adminNotes, handledByName } = req.body;
+    const nextStatus = status ? String(status).trim().toUpperCase() : item.getDataValue('status');
+    if (!['MENUNGGU', 'DISETUJUI', 'DITOLAK'].includes(nextStatus)) {
+      res.status(400).json({ success: false, message: 'Status tidak valid' });
+      return;
+    }
+
+    await item.update({
+      status: nextStatus,
+      ...(adminNotes !== undefined ? { adminNotes: adminNotes ? String(adminNotes).trim() : null } : {}),
+      handledByName: handledByName ? String(handledByName).trim() : 'Pengurus RT',
+    });
+
+    res.json({ success: true, data: item });
+
+    const reqUid = String(item.getDataValue('requesterUid') || '');
+    const dutyDate = String(item.getDataValue('dutyDate') || '');
+    if (reqUid && reqUid !== uid) {
+      process.nextTick(async () => {
+        await notifyUserFcm(
+          reqUid,
+          villageId,
+          nextStatus === 'DISETUJUI' ? '✅ Izin/Tukar Ronda Disetujui' : `🔄 Status Izin Ronda: ${nextStatus}`,
+          `Pengajuan izin/tukar jaga tanggal ${dutyDate} berstatus ${nextStatus}.${adminNotes ? ` (${String(adminNotes).trim()})` : ''}`,
+        );
+      });
+    }
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const deleteScheduleSwap = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const item = await ScheduleSwap.findByPk(id);
+    if (!item) {
+      res.status(404).json({ success: false, message: 'Pengajuan tidak ditemukan' });
+      return;
+    }
+
+    const uid = req.firebaseUser?.uid || '';
+    const isOwner = uid !== '' && uid === String(item.getDataValue('requesterUid') || '');
+    const isAdmin = await isVillageAdminOrSuper(uid, req.firebaseUser?.email, String(item.getDataValue('villageId') || ''));
+
+    if (!isOwner && !isAdmin) {
+      res.status(403).json({ success: false, message: 'Tidak diizinkan menghapus pengajuan orang lain' });
+      return;
+    }
+
+    await item.destroy();
+    res.json({ success: true, message: 'Pengajuan berhasil dihapus' });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
